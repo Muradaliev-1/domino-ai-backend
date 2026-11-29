@@ -1,7 +1,7 @@
 """
 game.py - Demo oyun mantığı (taşıma katmanından bağımsız, senkron, testlenebilir).
 
-Kurallar ve motor: araştırma çekirdeği `domino` (domino-research, sabit commit: DOMINO_VERSION, D-15/D-26).
+Kurallar ve motor: uygulamanın kendi `domino` paketi (tez reposundan çatallandı, kaynak commit DOMINO_VERSION, A-11).
 - Tam maç: 101 puan, 13 eşiği, bekleyen puan, eşitlik havuzu (domino.engine.Match, 03 - Kurallar.md)
 - Koltuklar: P0 ve P2 insan (Takım A), P1 ve P3 bot (Takım B)
 - 2 kişilik mod (players=2, R-20..R-28, domino.engine.Match2): P0 insan, P1 bot. Bazar, 2'şer çekiş motorda.

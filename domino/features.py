@@ -20,6 +20,7 @@ Maske Round.legal_moves ile birebir (T-M1): boş masada açılış 'R' ile, uçl
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -259,6 +260,57 @@ def encode_blocks(obs: Observation, level: str = "F3", match: Optional[dict] = N
 def encode(obs: Observation, level: str = "F3", match: Optional[dict] = None,
            info: Optional[Info] = None) -> List[float]:
     return [x for _, v in encode_blocks(obs, level, match, info) for x in v]
+
+
+# ── E-08: partner kanıtı kapalı F3 (RQ3, D-45) ─────────────────
+# Kademe adı "F3np" (dmc.py). Boyut ve blok sırası F3 ile aynı (765); fark: (1) partnerin pas kanıtı YOK SAYILIR, yani
+# K1/K2 türevleri (possible, marjinaller, beklenen el değerleri, belirsizlik) partnerin yasak sayıları boşmuş gibi
+# hesaplanır (search.evidence_belief(info, "nopartner") ile aynı inanç); (2) partnere ait doğrudan bloklar sıfır:
+# played_by_r2, missing_r2, possible_r2, marg_r2, exp_values'ta partnerin beklenen eli ve 'biz' toplamı, K3 sayaçlarının
+# (opened, covered, plays_with, first_play_double, n_passes) partner dilimi, son 4 olayda partnerin olayları.
+# Açık kalan (public, tehdit olarak raporlanır): masa, el boyutları, açan, ardışık pas sayısı, rakip olaylarındaki uçlar.
+PARTNER_ZERO_BLOCKS = ("played_by_r2", "missing_r2", "possible_r2", "marg_r2")
+PARTNER_SLICES = {"opened": (14, 21), "covered": (14, 21), "plays_with": (14, 21), "first_play_double": (6, 9),
+                  "n_passes": (2, 3)}
+PARTNER_EXP_INDICES = (1, 3)                       # exp_values: [r1, r2, r3, biz, onlar]
+
+
+def nopartner_info(obs: Observation) -> Info:
+    """Partnerin pas kanıtı silinmiş Info (inanç tembel kurulur, bu yüzden K2 de partnersiz hesaplanır)."""
+    info = Info(obs)
+    miss = list(info.exact.missing)
+    miss[seat_of(obs.player, 2)] = frozenset()
+    info.exact = dataclasses.replace(info.exact, missing=tuple(miss))
+    info._belief = None
+    return info
+
+
+def encode_nopartner_blocks(obs: Observation, match: Optional[dict] = None) -> List[Tuple[str, List[float]]]:
+    if not isinstance(obs, Observation):
+        raise TypeError("kodlayıcı yalnız Observation alır (gizli bilgi sızıntısını önlemek için)")
+    partner = seat_of(obs.player, 2)
+    evs = list(obs.events[-RECENT_EVENTS:])[::-1]            # _f0 'recent' ile aynı sıra (en yeni önce)
+    out = []
+    for name, v in encode_blocks(obs, "F3", match, nopartner_info(obs)):
+        v = list(v)
+        if name in PARTNER_ZERO_BLOCKS:
+            v = [0.0] * len(v)
+        elif name in PARTNER_SLICES:
+            a, b = PARTNER_SLICES[name]
+            v[a:b] = [0.0] * (b - a)
+        elif name == "exp_values":
+            for i in PARTNER_EXP_INDICES:
+                v[i] = 0.0
+        elif name == "recent":
+            for k, e in enumerate(evs):
+                if e.player == partner:
+                    v[k * EVENT_WIDTH:(k + 1) * EVENT_WIDTH] = [0.0] * EVENT_WIDTH
+        out.append((name, v))
+    return out
+
+
+def encode_nopartner(obs: Observation, match: Optional[dict] = None) -> List[float]:
+    return [x for _, v in encode_nopartner_blocks(obs, match) for x in v]
 
 
 def layout(level: str = "F3") -> List[Tuple[str, int, int]]:

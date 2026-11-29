@@ -25,6 +25,7 @@ from typing import Dict, List, Mapping, Optional, Sequence
 
 from .agents import Agent
 from .engine import Move, Observation, Round, legal_moves_for, norm, team_of
+from .belief import Belief
 from .info import Info
 from .oracle import reward
 
@@ -98,17 +99,18 @@ def move_logprob(model: str, legal: Sequence[Move], move: Move, tau: float = PIP
     raise ValueError(f"bilinmeyen oyuncu modeli: {model}")
 
 
-def deal_loglik(obs: Observation, sample: Mapping[int, frozenset], model: str, tau: float = PIP_TAU) -> float:
+def deal_loglik(obs: Observation, sample: Mapping[int, frozenset], model: str, tau: float = PIP_TAU,
+                skip: Sequence[int] = ()) -> float:
     """log P(diğer oyuncuların gözlenen hamleleri | şimdiki elleri = sample), oyuncu modeli altında.
     Yalnız Observation ve örnek kullanır. Olaylar sondan başa yürünür: oyuncunun o andaki eli = şimdiki eli +
-    o olaydan itibaren oynadığı taşlar."""
+    o olaydan itibaren oynadığı taşlar. `skip`: hamle kanıtı yok sayılan oyuncular (mutlak koltuk, E-09)."""
     if not isinstance(obs, Observation):
         raise TypeError("deal_loglik yalnız Observation alır")
     me = obs.player
     cur = {q: set(norm(t) for t in h) for q, h in sample.items()}
     ll = 0.0
     for e in reversed(obs.events):
-        if e.kind != "play" or e.player == me:
+        if e.kind != "play" or e.player == me or e.player in skip:
             continue
         t = norm(e.tile)
         cur[e.player].add(t)
@@ -124,12 +126,14 @@ class WeightedDeterminizer:
     ağırlıklandırılır, `draw` ağırlıkla orantılı (iadeli) bir örnekten tur kurar. pool sonsuza giderken çekilen
     eller posteriordan gelir. `ess`: etkin örnek sayısı (Σw)²/Σw², ağırlık yozlaşmasının göstergesi."""
 
-    def __init__(self, obs: Observation, info: Info, model: str, pool: int, rng, tau: float = PIP_TAU):
+    def __init__(self, obs: Observation, info: Info, model: str, pool: int, rng, tau: float = PIP_TAU,
+                 belief: Optional[Belief] = None, skip: Sequence[int] = ()):
         if model not in PLAYER_MODELS:
             raise ValueError(f"bilinmeyen oyuncu modeli: {model}")
         self.obs = obs
-        self.samples = [info.belief.sample(rng) for _ in range(max(1, pool))]
-        self.logw = [deal_loglik(obs, smp, model, tau) for smp in self.samples]
+        belief = belief if belief is not None else info.belief   # E-09: kanıtı kısılmış inanç verilebilir
+        self.samples = [belief.sample(rng) for _ in range(max(1, pool))]
+        self.logw = [deal_loglik(obs, smp, model, tau, skip) for smp in self.samples]
         mx = max(self.logw)
         w = [math.exp(x - mx) for x in self.logw]
         self.weights = w
@@ -146,6 +150,42 @@ class WeightedDeterminizer:
 
     def draw(self, rng) -> Round:
         return round_from_sample(self.obs, self.draw_sample(rng))
+
+
+# ── Kanıt ablation'ları (RQ3, E-09, D-45) ──────────────────────
+# Determinizasyonun kullandığı iki kanıt kanalı ayrı ayrı kapatılabilir; el boyutları ve görünen taşlar (masa, kendi
+# elim) her zaman kullanılır. Değer: (pas kanıtı yok sayılan GÖRELİ koltuklar, hamle olabilirliği yok sayılan GÖRELİ
+# koltuklar); göreli 1 = sonraki rakip, 2 = partner, 3 = önceki rakip. Pas kanıtı kapalı = K2'de o oyuncunun yasak
+# sayıları boş. Hamle olabilirliği yalnız ağırlıklı determinizasyonda (D-25) anlamlıdır. 'full' = bugünkü ajan.
+EVIDENCE = {
+    "full": ((), ()),
+    "nopass": ((1, 2, 3), ()),          # (i) kimsenin pası kullanılmaz; hamle ağırlığı açık (D-45)
+    "nopartner": ((2,), (2,)),          # (ii) partnerin pası ve hamleleri kullanılmaz
+    "noopp": ((1, 3), (1, 3)),          # (iii) kontrol: iki rakibin pası ve hamleleri kullanılmaz
+}
+
+
+def evidence_seats(me: int, evidence: str):
+    """(pas kanıtı kapalı mutlak koltuklar, hamle kanıtı kapalı mutlak koltuklar)."""
+    if evidence not in EVIDENCE:
+        raise ValueError(f"bilinmeyen kanıt seçeneği: {evidence} (seçenekler: {', '.join(EVIDENCE)})")
+    no_pass, no_play = EVIDENCE[evidence]
+    return frozenset((me + r) % 4 for r in no_pass), frozenset((me + r) % 4 for r in no_play)
+
+
+def evidence_belief(info: Info, evidence: str) -> Belief:
+    """K2 inancı, seçilen oyuncuların pas kanıtı yok sayılarak. 'full' için info.belief'in kendisi."""
+    if evidence == "full":
+        return info.belief
+    me = info.obs.player
+    no_pass, _ = evidence_seats(me, evidence)
+    others = tuple((me + i) % 4 for i in (1, 2, 3))
+    return Belief(
+        unseen=info.exact.unseen,
+        caps=[info.exact.hand_sizes[q] for q in others],
+        forbidden=[frozenset() if q in no_pass else info.exact.missing[q] for q in others],
+        players=others,
+    )
 
 
 def _rollout(state: Round, rng) -> None:
@@ -257,12 +297,16 @@ class ISMCTSAgent(Agent):
     name = "ismcts"
 
     def __init__(self, seed=0, iterations: int = 200, c: float = 0.7, mode: str = "points",
-                 model: Optional[str] = None, pool: Optional[int] = None, tau: float = PIP_TAU):
+                 model: Optional[str] = None, pool: Optional[int] = None, tau: float = PIP_TAU,
+                 evidence: str = "full"):
         if mode not in ("points", "win"):
             raise ValueError(f"bilinmeyen ödül: {mode}")
         if model is not None and model not in PLAYER_MODELS:
             raise ValueError(f"bilinmeyen oyuncu modeli: {model}")
+        if evidence not in EVIDENCE:
+            raise ValueError(f"bilinmeyen kanıt seçeneği: {evidence}")
         self.model, self.pool, self.tau = model, pool, tau     # None: tekdüze K2 (D-23); aksi: ağırlıklı (D-25)
+        self.evidence = evidence                               # E-09 kanıt ablation'ı; 'full' = eski yol
         self.last_ess = None
         self.rng = random.Random(seed)
         self.iterations = iterations
@@ -282,13 +326,23 @@ class ISMCTSAgent(Agent):
             return legal[0]
         rng = self.rng
         info = Info(obs)
+        belief, skip = None, ()
+        if self.evidence != "full":
+            belief = evidence_belief(info, self.evidence)
+            skip = evidence_seats(obs.player, self.evidence)[1]
         wd = None
         if self.model is not None:
-            wd = WeightedDeterminizer(obs, info, self.model, self.pool or self.iterations, rng, self.tau)
+            wd = WeightedDeterminizer(obs, info, self.model, self.pool or self.iterations, rng, self.tau,
+                                      belief=belief, skip=skip)
             self.last_ess = wd.ess
         root = _ISNode(None, None, None)
         for _ in range(self.iterations):
-            s = wd.draw(rng) if wd is not None else determinize(obs, rng, info)
+            if wd is not None:
+                s = wd.draw(rng)
+            elif belief is None:
+                s = determinize(obs, rng, info)
+            else:
+                s = round_from_sample(obs, belief.sample(rng))
             node = root
             moves = legal                                      # kökte yasal hamleler kendi elimden: kesin
             while True:

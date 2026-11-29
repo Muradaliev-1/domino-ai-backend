@@ -7,27 +7,42 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import test_demo as mod  # noqa: E402
+import importlib  # noqa: E402
+
+# test_demo: uygulama (oda, protokol, 2 kişilik akış). Diğerleri: motor testleri, tezden çatallandı (A-11).
+DEMO = ["test_demo"]
+ENGINE = ["tests.test_round", "tests.test_match", "tests.test_invariants", "tests.test_belief", "tests.test_info",
+          "tests.test_record", "tests.test_agents", "tests.test_oracle", "tests.test_search", "tests.test_weighted",
+          "tests.test_two_player"]
 
 
 def main():
     passed = failed = skipped = 0
     t0 = time.time()
+    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
+    mods = DEMO if only == "demo" else ENGINE if only == "engine" else DEMO + ENGINE
+    for modname in mods:
+        passed, failed, skipped = run_module(importlib.import_module(modname), passed, failed, skipped)
+    print(f"\n{passed} geçti, {failed} kaldı" + (f", {skipped} atlandı" if skipped else "") + f", {time.time() - t0:.1f}s")
+    return 1 if failed else 0
+
+
+def run_module(mod, passed, failed, skipped):
+    short = mod.__name__.split(".")[-1]
     for name in sorted(n for n in dir(mod) if n.startswith("test_")):
         t = time.time()
         try:
             getattr(mod, name)()
             passed += 1
-            print(f"  ok   {name}  ({time.time() - t:.2f}s)")
+            print(f"  ok   {short}::{name}  ({time.time() - t:.2f}s)")
         except unittest.SkipTest as ex:
             skipped += 1
-            print(f"  atlandı {name}: {ex}")
+            print(f"  atlandı {short}::{name}: {ex}")
         except Exception:
             failed += 1
-            print(f"  FAIL {name}")
+            print(f"  FAIL {short}::{name}")
             traceback.print_exc()
-    print(f"\n{passed} geçti, {failed} kaldı" + (f", {skipped} atlandı" if skipped else "") + f", {time.time() - t0:.1f}s")
-    return 1 if failed else 0
+    return passed, failed, skipped
 
 
 if __name__ == "__main__":

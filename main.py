@@ -3,7 +3,7 @@ main.py - Domino AI Backend
 ===========================
 FastAPI + WebSocket ile gerçek zamanlı domino oyunu. 2 insan (P1, P3 = Takım A) vs 2 bot (P2, P4 = Takım B).
 
-Motor, kurallar ve bot: araştırma çekirdeği `domino` (domino-research, sabit commit DOMINO_VERSION).
+Motor, kurallar ve bot: uygulamanın kendi `domino` paketi (tez reposundan çatallandı, kaynak commit DOMINO_VERSION, A-11).
 Oyun mantığı game.py'de (testlenebilir); burada yalnız oda yönetimi ve WebSocket taşıması var.
 Bot gizli elleri görmez: yalnız kendi gözlemi + yasal hamleler + public maç durumu (game.bot_decide).
 

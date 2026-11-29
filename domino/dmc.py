@@ -26,11 +26,11 @@ import numpy as np
 
 from .agents import Agent
 from .engine import OPENING_TILE, Match, MatchConfig, Move, Observation, Round, deal_hands, team_of
-from .features import EVENT_WIDTH, N_ACTIONS, _tiles, encode, encode_events, move_index
+from .features import EVENT_WIDTH, N_ACTIONS, _tiles, encode, encode_events, encode_nopartner, move_index
 
 REWARD_SCALE = 100.0          # L1 hedefi: işaretli tur puanı / 100 (tur puanları çoğunlukla 0..~120)
 
-VEC_LEVELS = ("H", "F0", "F1", "F2", "F3")
+VEC_LEVELS = ("H", "F0", "F1", "F2", "F3", "F3np")   # F3np: partner kanıtı kapalı F3 (E-08)
 SEQ_DEFAULTS = {
     "lstm": {"kind": "lstm", "hidden": 128},
     "transformer": {"kind": "transformer", "d": 64, "layers": 2, "heads": 4, "ff": 128, "max_len": 128},
@@ -42,6 +42,8 @@ def vec_dim(level: str) -> int:
     """F-vektörü boyutu; "H" = yalnız kendi el (28)."""
     if level == "H":
         return 28
+    if level == "F3np":
+        level = "F3"
     if level not in _DIM_CACHE:
         from .features import dim
         _DIM_CACHE[level] = dim(level)
@@ -233,6 +235,8 @@ def features_of(obs: Observation, level: str, match: Optional[dict] = None) -> n
         if not isinstance(obs, Observation):
             raise TypeError("kodlayıcı yalnız Observation alır (gizli bilgi sızıntısını önlemek için)")
         return np.asarray(_tiles(obs.hand), dtype=np.float32)
+    if level == "F3np":                                  # E-08: partner kanıtı kapalı F3
+        return np.asarray(encode_nopartner(obs, match), dtype=np.float32)
     return np.asarray(encode(obs, level, match), dtype=np.float32)
 
 

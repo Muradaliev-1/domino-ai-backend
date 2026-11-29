@@ -55,7 +55,7 @@ MUTANTS = [
      "    room.tokens.pop(slot, None)\n    room.gone.pop(slot, None)\n"),
     ("bekleme odasından çıkanın koltuğu da tutuluyor (sonraki ikili takılır)", "main.py",
      "    if not room.game_started:\n        # oyun başlamadan", "    if False:\n        # oyun başlamadan"),
-    ("vendored motor kurala aykırı (R-12 yok)", "domino/engine.py",
+    ("motor kurala aykırı (R-12 yok)", "domino/engine.py",
      "        return ZERO_ZERO_SINGLE_VALUE\n", "        return 0\n"),
     ("2p: bot arama ajanı (4 kişilik varsayımlı)", "game.py", "if players == 4 else DEFAULT_BOT_2P)", "if True else DEFAULT_BOT_2P)"),
     ("2p: çekiş yayını bir olay kaymış", "game.py", "self.round.events[n + 1:]", "self.round.events[n + 2:]"),
@@ -115,8 +115,10 @@ MUTANTS = [
 ]
 
 
-def run_tests(root):
-    out = subprocess.run([sys.executable, os.path.join(root, "tests", "run.py")], capture_output=True, text=True,
+def run_tests(root, only=None):
+    # uygulama mutantı yalnız uygulama testleriyle (hızlı); motor mutantı motor + uygulama testleriyle (A-11)
+    args = ["--only", only] if only else []
+    out = subprocess.run([sys.executable, os.path.join(root, "tests", "run.py"), *args], capture_output=True, text=True,
                          cwd=root, env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"})
     return out.returncode == 0, out.stdout
 
@@ -148,9 +150,8 @@ def main():
             if src.count(old) != 1:
                 print(f"  ??  {name}: kalıp {src.count(old)} kez bulundu (1 olmalı)")
                 continue
-            # vendored motoru değiştiren mutantta T-DM6 (kaynakla birebir) zaten yakalar; asıl soru davranış testleri
             open(path, "w", encoding="utf-8").write(src.replace(old, new))
-            ok, out = run_tests(d)
+            ok, out = run_tests(d, None if rel.startswith("domino/") else "demo")
             failed = [l.split()[-1] for l in out.splitlines() if l.strip().startswith("FAIL")]
             if ok:
                 print(f"  HAYATTA  {name}")

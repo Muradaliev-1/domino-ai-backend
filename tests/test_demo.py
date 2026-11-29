@@ -9,7 +9,7 @@ T-DM4  İnsana giden durum mesajında başka elin taşı yok (yalnız your_hand)
 T-DM5  WebSocket uçtan uca: gerçek uvicorn sunucusu + iki websockets istemcisi, birkaç tur, kayıtlar replay ile TAMAM,
        ekrana gelen maç skoru referansla aynı, 'Tekrar Oyna' tur ortasında yeni tur başlatmaz.
 T-DM7  Aynı ad iki sekmeden → kayıt meta'sında team_full_info True (farklı ad → False); adın kendisi kayda yazılmaz.
-T-DM6  Vendored `domino` paketi domino-research'teki kaynakla birebir (kaynak klasör yoksa atlanır).
+T-DM6  (kalktı, A-11: motor çatallandı; motor testleri tests/test_*.py içinde)
 """
 import asyncio
 import copy
@@ -33,7 +33,6 @@ from domino.agents import make_agent  # noqa: E402
 import game  # noqa: E402
 from game import BOT_SEATS, HUMAN_SEATS, DemoGame, bot_decide, move_from_dict, move_to_dict  # noqa: E402
 
-RESEARCH_SRC = os.environ.get("DOMINO_RESEARCH", r"C:\Users\murad\Projects\domino-research")
 
 
 def human_choice(g: DemoGame, rng: random.Random) -> dict:
@@ -105,14 +104,6 @@ def test_DM1b_jsonl_file_replays():
         recs = load_records(path)
         assert len(recs) == len(g.records) > 0
         assert all(replay(r).ok for r in recs)
-        # tools/replay.py biçimi: domino-research aracı varsa onunla da doğrula
-        tool = os.path.join(RESEARCH_SRC, "tools", "replay.py")
-        if os.path.exists(tool):
-            import subprocess
-            out = subprocess.run([sys.executable, tool, path], capture_output=True, text=True,
-                                 env={**os.environ, "PYTHONUTF8": "1"})
-            assert out.returncode == 0, out.stdout + out.stderr
-            assert f"{len(recs)}/{len(recs)} kayıt tamam" in out.stdout
 
 
 def test_DM1c_rules_first_round_forced_and_threshold():
@@ -454,8 +445,6 @@ async def _delayed(coro):
     return await coro
 
 
-# ── T-DM6 vendored paket ─────────────────────────────────────
-
 def test_DM7_same_name_marks_team_full_info():
     import main
     # koltuk → ad; takım = (0, 2) ve (1, 3). Rakip koltuklarda aynı ad takım bilgisi değildir (F-02 özel masa).
@@ -491,21 +480,6 @@ def test_DM7_same_name_marks_team_full_info():
                 assert "murad" not in text and "ali\"" not in text
     finally:
         main.START_DELAY = old
-
-
-def test_DM6_vendored_package_matches_research_repo():
-    if not os.path.isdir(os.path.join(RESEARCH_SRC, "domino")):
-        raise unittest.SkipTest("domino-research kaynağı yok")
-    sys.path.insert(0, os.path.join(HERE, "tools"))
-    import sync_domino
-    assert sync_domino.check(RESEARCH_SRC) == [], "backend/domino kaynakla aynı değil: tools/sync_domino.py"
-    import subprocess
-    head = subprocess.run(["git", "-C", RESEARCH_SRC, "log", "-1", "--format=%H", "--", "domino"],
-                          capture_output=True, text=True).stdout.strip()
-    pinned = game.domino_version()
-    # sabitlenen commit, domino/ klasörünün son değiştiği commit'ten yeni (ya da aynı) olmalı
-    anc = subprocess.run(["git", "-C", RESEARCH_SRC, "merge-base", "--is-ancestor", head, pinned])
-    assert anc.returncode == 0, f"DOMINO_VERSION {pinned[:7]} domino/'nun son değişikliğini ({head[:7]}) içermiyor"
 
 
 # ── T-DM8 yeniden bağlanma (D-32) ────────────────────────────

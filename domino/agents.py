@@ -72,7 +72,9 @@ def make_agent(name: str, seed) -> Agent:
     # gizli bilgisiz arama (search.py): 'pimc', 'pimc@N', 'ismcts', 'ismcts@N' (N: hamle başı toplam iterasyon);
     # ağırlıklı determinizasyon (D-25): 'ismcts-rand@N', 'ismcts-pip@N', 'pimc-rand@N', 'pimc-pip@N'
     # isteğe bağlı UCT sabiti (D-29 ayar ızgarası): '...:c=0.5', yoksa varsayılan 0,7 (D-23)
+    # kanıt ablation'ı (E-09, D-45), yalnız ISMCTS, adın sonunda: '...:ev=nopass|nopartner|noopp|full'
     full = name
+    name, _, ev = name.partition(":ev=")
     name, _, opt = name.partition(":c=")
     base = name.split("@")[0]
     for prefix in ("pimc", "ismcts"):
@@ -85,7 +87,11 @@ def make_agent(name: str, seed) -> Agent:
             kw = {"model": model} if model else {}
             if opt:
                 kw["c"] = float(opt)
+            if ev:
+                if prefix != "ismcts":
+                    raise ValueError(f"kanıt seçeneği yalnız ISMCTS için: {full}")
+                kw["evidence"] = ev
             return cls(seed, iterations=int(name.split("@")[1]), **kw) if "@" in name else cls(seed, **kw)
-    if opt or name not in AGENTS:
+    if opt or ev or name not in AGENTS:
         raise ValueError(f"bilinmeyen ajan: {full} (seçenekler: {', '.join(AGENTS)})")
     return AGENTS[name](seed)
