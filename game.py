@@ -134,6 +134,10 @@ class DemoGame:
         self.match = self._new_match()
         self.round: Optional[Round] = None
         self.draws: List[tuple] = []       # son hamleden sonra yapılan çekişler: (oyuncu, taş sayısı), public
+        # Elle çekiş (2 kişilik, insan koltuğu): motor zorunlu çekişi (R-21) kendisi yapar; insanın çektiği taşlar
+        # burada sırayla bekler ve oyuncu bazara her dokunduğunda biri eline geçer (draw_one). Hangi taşların
+        # geleceği motorda zaten belli (bazar sırası), yalnız gösterim adım adım. Bekleyen taş varken hamle yok.
+        self.pending: dict = {}
         self.agents: dict = {}
         self.match_before: dict = {}
         self.records: List[dict] = []     # bu maçta yazılan kayıtlar (test/inceleme için)
@@ -157,6 +161,8 @@ class DemoGame:
             self._ensure_agent(s)
         self.round_takeover = set(self.taken_over)
         self.last_result = None
+        self.pending = {}
+        self.draws = []
         return self.round
 
     def _ensure_agent(self, seat: int) -> None:
@@ -172,6 +178,8 @@ class DemoGame:
             self._ensure_agent(seat)
             if not self.round.is_over:
                 self.round_takeover.add(seat)
+        left = self.pending.pop(seat, [])            # bekleyen çekişi bot tamamlar (taşlar zaten elinde)
+        self.draws = [(seat, len(left))] if left else []
 
     def release(self, seat: int) -> None:
         """İnsan döndü: koltuk yeniden onun."""
@@ -197,19 +205,43 @@ class DemoGame:
         self._apply(mv)
         return p, mv
 
+    def must_draw(self, player: int) -> bool:
+        return bool(self.pending.get(player))
+
+    def draw_one(self, player: int) -> tuple:
+        """Elle çekiş: bekleyen sıradaki taş oyuncunun gösterilen eline geçer. Bekleyen yoksa ValueError."""
+        q = self.pending.get(player)
+        if not q:
+            raise ValueError("Çekecek taş yok")
+        t = q.pop(0)
+        if not q:
+            del self.pending[player]
+        return t
+
+    def visible_hand(self, player: int) -> list:
+        wait = set(self.pending.get(player, ()))
+        return [t for t in self.round.hand(player) if t not in wait]
+
     def human_move(self, player: int, data: dict) -> Move:
         """İnsan hamlesi. Geçersizse ValueError / IllegalMove."""
         r = self.round
         if r is None or r.is_over or r.current_player != player or player in self.taken_over:
             raise IllegalMove("Şimdi senin sıran değil!")
+        if self.must_draw(player):
+            raise IllegalMove("Önce bazardan çek")
         mv = move_from_dict(data, board_empty=not r.board)
         self._apply(mv)                                  # Round.apply yasallığı denetler (aynalı R dahil, D-18)
         return mv
 
     def _apply(self, mv: Move) -> None:
         n = len(self.round.events)
+        bone = list(getattr(self.round, "boneyard", ()))
         self.round.apply(mv)
         self.draws = [(e.player, 2) for e in self.round.events[n + 1:] if e.kind == "draw"]
+        if self.draws and self.draws[0][0] not in self.bot_controlled() and not self.round.is_over:
+            # insanın zorunlu çekişi: taşlar bazar sırasıyla bekler, oyuncu tek tek çeker (yayın draw_one ile)
+            self.pending[self.draws[0][0]] = bone[:len(bone) - len(self.round.boneyard)]
+            self.draws = []
         if self.round.is_over:
             self._finish_round()
 
@@ -237,8 +269,13 @@ class DemoGame:
     def state_for(self, player: int, names: dict, seat_names: Optional[dict] = None) -> dict:
         r = self.round
         moves = []
-        if r is not None and not r.is_over and r.current_player == player and player not in self.taken_over:
+        if (r is not None and not r.is_over and r.current_player == player and player not in self.taken_over
+                and not self.must_draw(player)):
             moves = [move_to_dict(m) for m in r.legal_moves()]
+        waiting = sum(len(v) for v in self.pending.values())
+        sizes = list(r.hand_sizes()) if r else [7] * self.players
+        for p, v in self.pending.items():
+            sizes[p] -= len(v)
         n = self.players
         if n == 4:
             missing = missing_from_events(r.events) if r is not None else [set() for _ in range(4)]
@@ -246,17 +283,18 @@ class DemoGame:
             missing = [set() for _ in range(n)]
         return {
             "num_players": n,
-            "boneyard_size": len(r.boneyard) if n == 2 and r is not None else 0,
+            "boneyard_size": len(r.boneyard) + waiting if n == 2 and r is not None else 0,
+            "must_draw": self.must_draw(player),
             "type": "game_state",
             "board": [list(t) for t in r.board] if r else [],
-            "your_hand": [list(t) for t in r.hand(player)] if r else [],
+            "your_hand": [list(t) for t in self.visible_hand(player)] if r else [],
             "your_index": player,
             "current_player": r.current_player if r else -1,
             "is_your_turn": bool(moves),
             "legal_moves": moves,
             "left_val": r.left_end if r else -1,
             "right_val": r.right_end if r else -1,
-            "hand_sizes": list(r.hand_sizes()) if r else [7] * n,
+            "hand_sizes": sizes,
             "pass_count": r.consecutive_passes if r else 0,
             "is_game_over": self.round_over,
             "team_scores": list(self.match.score),       # maç skoru (public, D-11)

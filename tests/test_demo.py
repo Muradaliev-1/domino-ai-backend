@@ -39,6 +39,8 @@ RESEARCH_SRC = os.environ.get("DOMINO_RESEARCH", r"C:\Users\murad\Projects\domin
 def human_choice(g: DemoGame, rng: random.Random) -> dict:
     """Frontend'in göndereceği gibi bir hamle sözlüğü: yasal listeden rastgele, uçlar eşitse bazen aynalı 'R'."""
     r = g.round
+    while g.must_draw(r.current_player):           # elle çekiş: önce bekleyen taşlar çekilir
+        g.draw_one(r.current_player)
     legal = r.legal_moves()
     d = move_to_dict(rng.choice(legal))
     if not d["is_pass"] and r.board and r.left_end == r.right_end and rng.random() < 0.5:
@@ -683,6 +685,7 @@ def play_full_match_2p(seed, rng, record_to="", max_rounds=80):
             if p in g.bot_seats:
                 g.bot_step()
             else:
+                draws_seen += len(g.pending.get(p, ()))
                 g.human_move(p, human_choice(g, rng))
             draws_seen += len(g.draws)
         if g.match.winner is not None or g.match.round_no >= max_rounds:
@@ -726,10 +729,12 @@ def test_DM9b_two_player_state_hides_opponent_and_boneyard():
     while not g.round_over:
         st = g.state_for(0, {0: "A"})
         assert st["num_players"] == 2 and len(st["hand_sizes"]) == 2 and len(st["missing_numbers"]) == 2
-        assert st["boneyard_size"] == len(g.round.boneyard)
+        wait = g.pending.get(0, [])
+        assert st["boneyard_size"] == len(g.round.boneyard) + len(wait)
         assert not any(any(row) for row in st["missing_numbers"])          # R-28: kalıcı yokluk gösterilmez
         assert "boneyard" not in st and "hands" not in st
-        assert sorted(map(tuple, st["your_hand"])) == sorted(g.round.hand(0))
+        assert sorted(map(tuple, st["your_hand"])) == sorted(set(g.round.hand(0)) - set(wait))
+        assert st["hand_sizes"][0] == len(st["your_hand"]) and st["must_draw"] == bool(wait)
         if g.round.current_player == 1:
             g.bot_step()
         else:
@@ -776,12 +781,16 @@ def test_DM9c_two_player_websocket():
                     msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
                     t = msg["type"]
                     if t == "drew":
-                        log["drew"].append(msg["player"])
+                        log["drew"].append((msg["player"], msg["count"]))
                     elif t == "game_state":
                         assert msg["num_players"] == 2 and "hands" not in msg
                         log["bone"].append(msg["boneyard_size"])
                         key = (json.dumps(msg["board"]), msg["hand_sizes"], msg["pass_count"], msg["match"]["round_no"])
-                        if msg["is_your_turn"] and key != acted:
+                        if msg["must_draw"] and key != acted:            # elle çekiş: bazara dokun
+                            assert not msg["is_your_turn"] and msg["legal_moves"] == []
+                            acted = key
+                            await ws.send(json.dumps({"type": "draw"}))
+                        elif msg["is_your_turn"] and key != acted:
                             acted = key
                             await ws.send(json.dumps({"type": "move", **rng.choice(msg["legal_moves"])}))
                     elif t == "game_over":
@@ -802,8 +811,10 @@ def test_DM9c_two_player_websocket():
         assert len(recs) == 3
         for rec in recs:
             replay_2p(rec)
-        rec_draws = [e["player"] for rec in recs for e in rec["events"] if e.get("draw")]
-        assert log["drew"] == rec_draws                       # her çekiş yayınlandı, kim çektiği doğru
+        # her çekiş yayınlandı, kim çektiği doğru: bot 2'şer (motor), insan elle tek tek (2 dokunuş = 1 çekiş olayı)
+        rec_draws = [x for rec in recs for e in rec["events"] if e.get("draw")
+                     for x in ([(1, 2)] if e["player"] == 1 else [(0, 1), (0, 1)])]
+        assert log["drew"] == rec_draws and (0, 1) in rec_draws
         assert all(b >= 2 for b in log["bone"])
 
 
@@ -897,7 +908,10 @@ async def _play_round(socks, rng, first=None):
             if msg["type"] == "game_state":
                 states.append(msg)
                 k = (json.dumps(msg["board"]), msg["hand_sizes"], msg["current_player"])
-                if msg["is_your_turn"] and k != acted:
+                if msg.get("must_draw") and k != acted:
+                    acted = k
+                    await ws.send(json.dumps({"type": "draw"}))
+                elif msg["is_your_turn"] and k != acted:
                     acted = k
                     await ws.send(json.dumps({"type": "move", **rng.choice(msg["legal_moves"])}))
             elif msg["type"] == "error":
@@ -1123,3 +1137,65 @@ def test_DM12_takeover_leave_and_host_handover():
         recs = load_records(path)
         assert recs and recs[0].meta["bot_takeover"] == [2] and recs[0].meta["human_seats"] == [0, 2]
         assert all(replay(r).ok for r in recs)
+
+
+def test_DM13_manual_draw_one_by_one():
+    """2 kişilikte insan bazardan elle, tek tek çeker: motor zorunlu çekişi (R-21) yapmış olsa da taşlar
+    oyuncu dokundukça eline geçer; o sırada hamle yok, rakip yalnız sayıyı görür; gelen taşlar bazar sırasıyla."""
+    rng = random.Random(13)
+    found = 0
+    for s in range(40):
+        g = DemoGame(seed=f"dm13:{s}", record_to="", players=2, human_seats=[0, 1])
+        g.start_round()
+        while not g.round_over:
+            p = g.round.current_player
+            if g.must_draw(p):
+                found += 1
+                q = list(g.pending[p])
+                assert set(q) <= set(g.round.hand(p))                 # motor taşları zaten ele koydu
+                bone0 = g.state_for(p, {})["boneyard_size"]
+                try:
+                    g.human_move(p, move_to_dict(g.round.legal_moves()[0]))
+                    raise AssertionError("çekmeden hamle kabul edildi")
+                except IllegalMove:
+                    pass
+                for i, t in enumerate(q):
+                    st, other = g.state_for(p, {}), g.state_for(1 - p, {})
+                    assert st["must_draw"] and st["legal_moves"] == [] and not st["is_your_turn"]
+                    assert t not in map(tuple, st["your_hand"])
+                    assert other["hand_sizes"] == st["hand_sizes"] and not other["must_draw"]
+                    assert st["boneyard_size"] == bone0 - i
+                    assert g.draw_one(p) == t                          # bazar sırası
+                    assert t in map(tuple, g.state_for(p, {})["your_hand"])
+                st = g.state_for(p, {})
+                assert not st["must_draw"] and st["legal_moves"] and st["hand_sizes"][p] == len(g.round.hand(p))
+                try:
+                    g.draw_one(p)
+                    raise AssertionError("bekleyen yokken çekildi")
+                except ValueError:
+                    pass
+            g.human_move(p, human_choice(g, rng))
+        replay_2p(g.records[-1])                                       # kayıt motorla birebir
+    assert found > 0
+    # bot koltuğu beklemez; devralınan koltuğun yarım çekişini bot tamamlar
+    g = DemoGame(seed="dm13t", record_to="", players=2, human_seats=[0, 1])
+    for _ in range(30):
+        g.start_round()
+        while not g.round_over and not g.pending:
+            g.human_move(g.round.current_player, human_choice(g, rng))
+        if g.pending:
+            break
+    p = next(iter(g.pending))
+    n = len(g.pending[p])
+    g.take_over(p)
+    assert not g.pending and g.draws == [(p, n)] and g.state_for(p, {})["hand_sizes"][p] == len(g.round.hand(p))
+    g.bot_step()
+    g1 = DemoGame(seed="dm13b", record_to="", players=2)
+    for _ in range(10):
+        g1.start_round()
+        while not g1.round_over:
+            if g1.round.current_player == 1:
+                g1.bot_step()
+                assert 1 not in g1.pending
+            else:
+                g1.human_move(0, human_choice(g1, rng))

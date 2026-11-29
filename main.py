@@ -181,6 +181,19 @@ class GameRoom:
             await self.broadcast({"type": "drew", "player": player, "count": count,
                                   "boneyard_size": len(self.game.round.boneyard)})
 
+    async def handle_draw(self, slot: int):
+        """Elle çekiş: oyuncu bazara dokundu, bekleyen sıradaki taş eline geçer. Kim çekti public, taş gizli."""
+        g = self.game
+        p = self.player_index(slot)
+        if g is None or g.round_over or not g.must_draw(p):
+            await self.send_to(slot, {"type": "error", "message": "Şimdi bazardan çekemezsin."})
+            return
+        g.draw_one(p)
+        waiting = sum(len(v) for v in g.pending.values())
+        await self.broadcast({"type": "drew", "player": p, "count": 1,
+                              "boneyard_size": len(g.round.boneyard) + waiting})
+        await self.send_states()
+
     async def broadcast(self, message: dict):
         data = json.dumps(message, ensure_ascii=False)
         for ws in list(self.human_slots.values()):
@@ -355,6 +368,7 @@ async def take_over(room: "GameRoom", slot: int):
     seat = room.player_index(slot)
     async with room.lock:
         room.game.take_over(seat)
+        await room.broadcast_draws()                   # yarım kalan elle çekiş
         await room.broadcast({"type": "player_left", "slot": slot, "seat": seat, "bot": True,
                               "message": f"{room.human_names.get(slot, '')} yerine yapay zekâ oynuyor."})
         await room.send_states()
@@ -571,6 +585,10 @@ async def _message_loop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int
             elif msg.get("type") == "rematch":
                 async with room.lock:
                     await room.handle_rematch(slot)
+
+            elif msg.get("type") == "draw":
+                async with room.lock:
+                    await room.handle_draw(slot)
 
             elif msg.get("type") == "ping":
                 await ws.send_text(json.dumps({"type": "pong"}))
