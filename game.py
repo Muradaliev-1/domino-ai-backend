@@ -106,11 +106,22 @@ class DemoGame:
 
     def __init__(self, seed: Optional[str] = None, bot: Optional[str] = None,
                  record_to: Optional[str] = None, room_id: str = "", team_full_info: bool = False,
-                 players: int = 4):
+                 players: int = 4, human_seats: Optional[Sequence[int]] = None):
         if players not in SEATS:
             raise ValueError("oyuncu sayısı 2 ya da 4")
         self.players = players
         self.human_seats, self.bot_seats = SEATS[players]
+        if human_seats is not None:                      # özel masa (F-02): insanlar herhangi bir koltukta
+            if not set(human_seats) <= set(range(players)):
+                raise ValueError("koltuk 0..oyuncu sayısı-1 olmalı")
+            self.human_seats = tuple(sorted(set(human_seats)))
+            self.bot_seats = tuple(s for s in range(players) if s not in self.human_seats)
+        # Bağlantısı süre aşımıyla kopan insan koltuğunu bot oynar (F-02); döndüğünde geri verilir.
+        # Bot yine yalnız o koltuğun kendi gözlemini görür (bot_decide).
+        self.taken_over: set = set()
+        self.round_takeover: set = set()   # bu turda en az bir hamle bot tarafından oynanmış insan koltukları
+        # tur sonu metninde takım adları: None → eski metin ("Takım A (Siz)" / "Takım B (Bot)", "Sen" / "Bot")
+        self.team_labels: Optional[tuple] = None
         self.base_seed = seed if seed is not None else secrets.token_hex(8)
         self.match_no = 1
         self.seed = f"{self.base_seed}:m1"
@@ -142,21 +153,46 @@ class DemoGame:
         rn = self.match.round_no
         # Her tur her bot koltuğuna kendi tohumuyla yeni ajan (arena.py ile aynı düzen)
         self.agents = {s: make_agent(self.bot, f"{self.seed}:{rn}:s{s}") for s in self.bot_seats}
+        for s in self.taken_over:
+            self._ensure_agent(s)
+        self.round_takeover = set(self.taken_over)
         self.last_result = None
         return self.round
+
+    def _ensure_agent(self, seat: int) -> None:
+        if seat not in self.agents:
+            self.agents[seat] = make_agent(self.bot, f"{self.seed}:{self.match.round_no}:s{seat}")
+
+    def take_over(self, seat: int) -> None:
+        """İnsan koltuğunu bot oynasın (bağlantı süre aşımı). Bot yalnız o koltuğun gözlemini görür."""
+        if seat not in self.human_seats:
+            raise ValueError("yalnız insan koltuğu devralınır")
+        self.taken_over.add(seat)
+        if self.round is not None:
+            self._ensure_agent(seat)
+            if not self.round.is_over:
+                self.round_takeover.add(seat)
+
+    def release(self, seat: int) -> None:
+        """İnsan döndü: koltuk yeniden onun."""
+        self.taken_over.discard(seat)
+
+    def bot_controlled(self) -> tuple:
+        """Şu an botun oynadığı koltuklar (asıl bot koltukları + devralınan insan koltukları)."""
+        return tuple(sorted(set(self.bot_seats) | self.taken_over))
 
     @property
     def round_over(self) -> bool:
         return self.round is None or self.round.is_over
 
     def is_bot_turn(self) -> bool:
-        return not self.round_over and self.round.current_player in self.bot_seats
+        return not self.round_over and self.round.current_player in self.bot_controlled()
 
     def bot_step(self) -> tuple:
         """Sıradaki bot hamlesini hesaplar ve uygular. (oyuncu, hamle) döndürür."""
         r = self.round
         p = r.current_player
-        assert p in self.bot_seats and not r.is_over
+        assert p in self.bot_controlled() and not r.is_over
         mv = bot_decide(self.agents[p], r.observation(p), r.legal_moves(), self.match.public_state())
         self._apply(mv)
         return p, mv
@@ -164,7 +200,7 @@ class DemoGame:
     def human_move(self, player: int, data: dict) -> Move:
         """İnsan hamlesi. Geçersizse ValueError / IllegalMove."""
         r = self.round
-        if r is None or r.is_over or r.current_player != player:
+        if r is None or r.is_over or r.current_player != player or player in self.taken_over:
             raise IllegalMove("Şimdi senin sıran değil!")
         mv = move_from_dict(data, board_empty=not r.board)
         self._apply(mv)                                  # Round.apply yasallığı denetler (aynalı R dahil, D-18)
@@ -182,7 +218,8 @@ class DemoGame:
         res = r.result
         meta = {"match_seed": self.seed, "round_no": self.match.round_no, "human_seats": list(self.human_seats),
                 "bots": self.bot, "match_before": self.match_before, "domino_version": domino_version(),
-                "room": self.room_id, "team_full_info": self.team_full_info, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+                "room": self.room_id, "team_full_info": self.team_full_info,
+                "bot_takeover": sorted(self.round_takeover), "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
         if self.players == 2:
             meta["redeals"] = self.match.last_redeals
         rec = from_round(r, "demo", meta).to_json() if self.players == 4 else record_2p(r, meta)
@@ -197,10 +234,10 @@ class DemoGame:
         self.last_result = res
 
     # -- mesajlar
-    def state_for(self, player: int, names: dict) -> dict:
+    def state_for(self, player: int, names: dict, seat_names: Optional[dict] = None) -> dict:
         r = self.round
         moves = []
-        if r is not None and not r.is_over and r.current_player == player:
+        if r is not None and not r.is_over and r.current_player == player and player not in self.taken_over:
             moves = [move_to_dict(m) for m in r.legal_moves()]
         n = self.players
         if n == 4:
@@ -224,6 +261,8 @@ class DemoGame:
             "is_game_over": self.round_over,
             "team_scores": list(self.match.score),       # maç skoru (public, D-11)
             "players": names,
+            "seat_names": seat_names if seat_names is not None else {},
+            "bot_seats": list(self.bot_controlled()),
             "missing_numbers": [[k in missing[p] for k in range(7)] for p in range(n)],
             "match": self.match.public_state(),
         }
@@ -238,6 +277,8 @@ class DemoGame:
         else:
             counted = list(res.team_totals)
         team = {0: "Takım A (Siz)", 1: "Takım B (Bot)"} if self.players == 4 else {0: "Sen", 1: "Bot"}
+        if self.team_labels is not None:                 # özel masa: tarafsız ya da adlarla (F-02)
+            team = {0: self.team_labels[0], 1: self.team_labels[1]}
         if res.winner_team is None:
             line1 = f"Tur {m.round_no}: kapandı, eşitlik (+{res.pot_add} havuza)"
         else:
@@ -246,6 +287,8 @@ class DemoGame:
             if m.pending[res.winner_team] and not m.unlocked[res.winner_team]:
                 line1 += f" (13 altı, bekliyor: {m.pending[res.winner_team]})"
         sa, sb = ("A", "B") if self.players == 4 else ("Sen", "Bot")
+        if self.team_labels is not None:
+            sa, sb = self.team_labels[2], self.team_labels[3]
         line2 = f"Maç: {sa} {m.score[0]} - {sb} {m.score[1]} (hedef {m.cfg.target})"
         if m.winner is not None:
             line2 = f"MAÇ BİTTİ: {team[m.winner]} kazandı! {sa} {m.score[0]} - {sb} {m.score[1]}"

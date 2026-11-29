@@ -456,8 +456,10 @@ async def _delayed(coro):
 
 def test_DM7_same_name_marks_team_full_info():
     import main
-    assert main.same_player({0: "Murad", 1: " murad "}) and not main.same_player({0: "Murad", 1: "Ali"})
-    assert not main.same_player({0: "", 1: ""}) and not main.same_player({0: "Murad"})
+    # koltuk → ad; takım = (0, 2) ve (1, 3). Rakip koltuklarda aynı ad takım bilgisi değildir (F-02 özel masa).
+    assert main.same_player({0: "Murad", 2: " murad "}) and not main.same_player({0: "Murad", 2: "Ali"})
+    assert main.same_player({1: "Ali", 3: "ALI"}) and not main.same_player({0: "Murad", 1: "murad"})
+    assert not main.same_player({0: "", 2: ""}) and not main.same_player({0: "Murad"})
 
     class FakeWS:
         async def send_text(self, _):
@@ -803,3 +805,321 @@ def test_DM9c_two_player_websocket():
         rec_draws = [e["player"] for rec in recs for e in rec["events"] if e.get("draw")]
         assert log["drew"] == rec_draws                       # her çekiş yayınlandı, kim çektiği doğru
         assert all(b >= 2 for b in log["bone"])
+
+
+# ── T-DM10..12: özel masa (F-02): oyun yaratma, davet kodu, koltuk seçimi, boş koltuğa bot, bot devralma ──────────
+
+def test_DM10_custom_human_seats_and_takeover_unit():
+    """İnsanlar herhangi bir koltukta (ör. 0 ve 1 rakip); kayıt TAMAM, meta human_seats doğru. Devralınan insan
+    koltuğunu bot oynar, o koltuktan insan hamlesi reddedilir, durumda yasal hamle yok; bırakılınca insanın."""
+    rng = random.Random(3)
+    g = DemoGame(seed="dm10", bot="greedy", record_to="", human_seats=[1, 0])
+    assert g.human_seats == (0, 1) and g.bot_seats == (2, 3)
+    took = False
+    for _ in range(3):
+        g.start_round()
+        while not g.round_over:
+            p = g.round.current_player
+            if p == 1 and not took and g.round.board:
+                took = True
+                g.take_over(1)
+                assert g.is_bot_turn() and 1 in g.bot_controlled()
+                st = g.state_for(1, {}, {1: "B"})
+                assert st["legal_moves"] == [] and not st["is_your_turn"] and 1 in st["bot_seats"]
+                try:
+                    g.human_move(1, move_to_dict(g.round.legal_moves()[0]))
+                    raise AssertionError("devralınan koltuktan insan hamlesi kabul edildi")
+                except IllegalMove:
+                    pass
+                g.bot_step()
+                g.release(1)
+                assert 1 not in g.bot_controlled()
+                continue
+            if p in g.bot_controlled():
+                g.bot_step()
+            else:
+                g.human_move(p, human_choice(g, rng))
+    assert took
+    recs = g.records
+    assert all(r["meta"]["human_seats"] == [0, 1] for r in recs)
+    assert [r["meta"]["bot_takeover"] for r in recs] == [[1], [], []]
+    reference_match("dm10:m1", recs)                          # motorla birebir (replay TAMAM, skor aynı)
+    # 2 kişide iki insan: bot yok, sıra hiç bota geçmez
+    g2 = DemoGame(seed="dm10b", record_to="", players=2, human_seats=[0, 1])
+    assert g2.bot_seats == () and g2.bot_controlled() == ()
+    g2.start_round()
+    while not g2.round_over:
+        assert not g2.is_bot_turn()
+        g2.human_move(g2.round.current_player, human_choice(g2, rng))
+    replay_2p(g2.records[-1])
+    try:
+        DemoGame(seed="x", record_to="", human_seats=[4])
+        raise AssertionError("geçersiz koltuk kabul edildi")
+    except ValueError:
+        pass
+
+
+def _serve(main, coro_fn, seed):
+    """Gerçek uvicorn sunucusu + test oturumu (T-DM5 düzeni)."""
+    import uvicorn
+    main.BOT_DELAY = 0.0
+    main.ROOM_SEED = seed
+    main.rooms.clear()
+    main.waiting_room = None
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    t0 = time.time()
+    while not server.started:
+        assert time.time() - t0 < 20, "sunucu başlamadı"
+        time.sleep(0.05)
+    try:
+        return asyncio.run(coro_fn(port))
+    finally:
+        server.should_exit = True
+        th.join(10)
+
+
+async def _play_round(socks, rng, first=None):
+    """Her bağlantı sırası gelince rastgele yasal hamle yapar; hepsine game_over gelene kadar. → (game_over'lar, durumlar)"""
+    first = first or {}
+
+    async def one(ws, key):
+        states = []
+        msg = first.get(key)
+        acted = None
+        while True:
+            if msg is None:
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
+            if msg["type"] == "game_over":
+                return msg, states
+            if msg["type"] == "game_state":
+                states.append(msg)
+                k = (json.dumps(msg["board"]), msg["hand_sizes"], msg["current_player"])
+                if msg["is_your_turn"] and k != acted:
+                    acted = k
+                    await ws.send(json.dumps({"type": "move", **rng.choice(msg["legal_moves"])}))
+            elif msg["type"] == "error":
+                raise AssertionError(msg)
+            msg = None
+
+    return await asyncio.gather(*(one(ws, k) for k, ws in socks.items()))
+
+
+def test_DM11_private_table_four_players():
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "p4.jsonl")
+        os.environ["DOMINO_RECORD_PATH"] = path
+        os.environ["DOMINO_BOT"] = "ismcts@10"
+        import main
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            a = await websockets.connect(uri + "Ayla?create=4")
+            ja = json.loads(await a.recv())
+            assert ja["type"] == "joined" and ja["private"] and ja["seat"] == 0 and ja["waiting"]
+            code = ja["code"]
+            assert len(code) == 5 and set(code) <= set(main.CODE_ALPHABET) and main.waiting_room is None
+            la = await _recv_type(a, ("lobby",))
+            assert la["is_host"] and la["your_seat"] == 0 and la["num_players"] == 4 and la["code"] == code
+            assert [s["name"] for s in la["seats"]] == ["Ayla", None, None, None]
+            # davetle gelen: önce partner koltuğu (2), sonra rakip (1); kod büyük/küçük harf duyarsız
+            b = await websockets.connect(uri + "Bora?code=" + code.lower())
+            jb = json.loads(await b.recv())
+            assert jb["seat"] == 2 and jb["code"] == code and jb["token"] != ja["token"]
+            c = await websockets.connect(uri + "Cem?code=" + code)
+            jc = json.loads(await c.recv())
+            assert jc["seat"] == 1
+            # Cem koltuk değiştirir (3); dolu koltuğa geçemez
+            await c.send(json.dumps({"type": "seat", "seat": 2}))
+            assert (await _recv_type(c, ("error",)))["message"]
+            await c.send(json.dumps({"type": "seat", "seat": 3}))
+            lc = await _recv_type(c, ("lobby",))
+            while lc["your_seat"] != 3:
+                lc = await _recv_type(c, ("lobby",))
+            assert [s["name"] for s in lc["seats"]] == ["Ayla", None, "Bora", "Cem"] and not lc["is_host"]
+            # kurucu olmayan bot ayarlayamaz, başlatamaz
+            await b.send(json.dumps({"type": "bot", "seat": 1, "on": True}))
+            assert (await _recv_type(b, ("error",)))["message"]
+            await b.send(json.dumps({"type": "start"}))
+            assert (await _recv_type(b, ("error",)))["message"]
+            # kurucu 1. koltuğu bota verir → masa dolu, dördüncü gelen giremez
+            await a.send(json.dumps({"type": "bot", "seat": 1, "on": True}))
+            la = await _recv_type(a, ("lobby",))
+            while not la["seats"][1]["bot"]:
+                la = await _recv_type(a, ("lobby",))
+            x = await websockets.connect(uri + "Xan?code=" + code)
+            jx = json.loads(await x.recv())
+            assert jx["type"] == "error" and jx["fatal"] and jx["reason"] == "full"
+            await x.close()
+            # dolu koltuk bota verilemez
+            await a.send(json.dumps({"type": "bot", "seat": 2, "on": True}))
+            assert (await _recv_type(a, ("error",)))["message"]
+            # yanlış kod
+            y = await websockets.connect(uri + "Yus?code=ZZZZZ")
+            jy = json.loads(await y.recv())
+            assert jy["type"] == "error" and jy["reason"] == "no_room"
+            await y.close()
+            # kurucu başlatır: insanlar 0, 2, 3; bot 1
+            await a.send(json.dumps({"type": "start"}))
+            gs = await _recv_type(a, ("game_started",))
+            assert {int(k): v for k, v in gs["seat_names"].items()} == {0: "Ayla", 2: "Bora", 3: "Cem"}
+            firsts = {}
+            for k, ws, seat in (("a", a, 0), ("b", b, 2), ("c", c, 3)):
+                st = await _recv_type(ws, ("game_state",))
+                assert st["your_index"] == seat and st["bot_seats"] == [1] and "hands" not in st
+                firsts[k] = st
+            # başlamış masaya giriş yok; otomatik eşleşme etkilenmedi
+            z = await websockets.connect(uri + "Zey?code=" + code)
+            jz = json.loads(await z.recv())
+            assert jz["type"] == "error" and jz["reason"] == "started"
+            await z.close()
+            assert main.waiting_room is None
+            rng = random.Random(4)
+            res = await _play_round({"a": a, "b": b, "c": c}, rng, firsts)
+            overs = [o for o, _ in res]
+            assert overs[0]["hands"] == overs[1]["hands"] == overs[2]["hands"]
+            assert "Siz" not in overs[0]["winner"] and "(Bot)" not in overs[0]["winner"]
+            # oyuncunun gördüğü her durumda yalnız kendi eli
+            for (_, states), seat in zip(res, (0, 2, 3)):
+                for st in states:
+                    assert st["your_index"] == seat
+            for ws in (a, b, c):
+                await ws.close()
+
+        try:
+            _serve(main, session, "testp4")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH", None)
+            os.environ.pop("DOMINO_BOT", None)
+        recs = load_records(path)
+        assert len(recs) == 1 and replay(recs[0]).ok
+        meta = recs[0].meta
+        assert meta["human_seats"] == [0, 2, 3] and meta["bot_takeover"] == [] and meta["team_full_info"] is False
+
+
+def test_DM11b_private_table_two_humans():
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "p2.jsonl")
+        os.environ["DOMINO_RECORD_PATH_2P"] = path
+        import main
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            a = await websockets.connect(uri + "Ayla?create=2")
+            ja = json.loads(await a.recv())
+            assert ja["num_players"] == 2 and ja["seat"] == 0
+            b = await websockets.connect(uri + "Bora?code=" + ja["code"])
+            jb = json.loads(await b.recv())
+            assert jb["seat"] == 1
+            await a.send(json.dumps({"type": "start"}))
+            fa = await _recv_type(a, ("game_state",))
+            fb = await _recv_type(b, ("game_state",))
+            assert fa["bot_seats"] == [] and fb["your_index"] == 1 and fa["num_players"] == 2
+            over = (await _play_round({"a": a, "b": b}, random.Random(9), {"a": fa, "b": fb}))[0][0]
+            assert "Ayla" in over["winner"] and "Bora" in over["winner"] and "Bot" not in over["winner"]
+            await a.close()
+            await b.close()
+
+        try:
+            _serve(main, session, "testp2")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH_2P", None)
+        recs = [json.loads(x) for x in open(path, encoding="utf-8")]
+        assert len(recs) == 1 and recs[0]["meta"]["human_seats"] == [0, 1]
+        replay_2p(recs[0])
+
+
+def test_DM12_takeover_leave_and_host_handover():
+    """Kopan oyuncu süre dolunca bota devredilir, oyun sürer; jetonla dönen koltuğunu geri alır. Lobiden 'leave'
+    koltuğu hemen boşaltır; çıkan kurucuysa kuruculuk sıradakine geçer."""
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "tk.jsonl")
+        os.environ["DOMINO_RECORD_PATH"] = path
+        os.environ["DOMINO_BOT"] = "ismcts@10"
+        import main
+        main.RECONNECT_GRACE = 30.0                # lobide 'leave' süre beklemeden boşaltmalı
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            # lobi: leave ve kurucu devri
+            h = await websockets.connect(uri + "Han?create=4")
+            jh = json.loads(await h.recv())
+            j = await websockets.connect(uri + "Jale?code=" + jh["code"])
+            jj = json.loads(await j.recv())
+            k = await websockets.connect(uri + "Kaan?code=" + jh["code"])
+            json.loads(await k.recv())
+            await k.send(json.dumps({"type": "leave"}))
+            lj = await _recv_type(j, ("lobby",))
+            while sum(1 for s in lj["seats"] if s["name"]) != 2:
+                lj = await _recv_type(j, ("lobby",))
+            await h.send(json.dumps({"type": "leave"}))
+            lj = await _recv_type(j, ("lobby",))
+            while not lj["is_host"]:
+                lj = await _recv_type(j, ("lobby",))
+            assert lj["your_seat"] == jj["seat"] and [s["name"] for s in lj["seats"] if s["name"]] == ["Jale"]
+            await j.send(json.dumps({"type": "leave"}))
+            await asyncio.sleep(0.3)
+            assert jh["code"] not in main.rooms                  # herkes çıktı: masa silindi
+            main.RECONNECT_GRACE = 0.4
+
+            # oyun: A kurar, B partner; B kopar → süre dolunca bot oynar, A turu bitirir
+            a = await websockets.connect(uri + "Ayla?create=4")
+            ja = json.loads(await a.recv())
+            b = await websockets.connect(uri + "Bora?code=" + ja["code"])
+            jb = json.loads(await b.recv())
+            await a.send(json.dumps({"type": "start"}))
+            await _recv_type(b, ("game_state",))
+            await b.close()
+            left = await _recv_type(a, ("player_left",))
+            assert left["seat"] == 2 and not left.get("bot")
+            left2 = await _recv_type(a, ("player_left",))
+            assert left2["bot"] and left2["seat"] == 2
+            st = await _recv_type(a, ("game_state",))
+            assert 2 in st["bot_seats"]
+            over = (await _play_round({"a": a}, random.Random(2), {"a": st}))[0][0]
+            assert over["type"] == "game_over"
+            # B jetonla döner: koltuğu geri alır
+            b2 = await websockets.connect(uri + "Bora?token=" + jb["token"])
+            j2 = json.loads(await b2.recv())
+            assert j2["resumed"] and j2["seat"] == 2 and j2["private"]
+            st2 = await _recv_type(b2, ("game_state",))
+            assert st2["bot_seats"] == [1, 3] and st2["your_index"] == 2
+            await _recv_type(b2, ("game_over",))
+            st_a = await _recv_type(a, ("game_state",))
+            assert st_a["bot_seats"] == [1, 3]
+            # oyundan bilerek çıkan: yerine hemen bot (süre beklenmez)
+            main.RECONNECT_GRACE = 60.0
+            await a.send(json.dumps({"type": "rematch"}))
+            await _recv_type(b2, ("game_started",))
+            await b2.send(json.dumps({"type": "leave"}))
+            left3 = await _recv_type(a, ("player_left",))
+            assert left3["bot"] and left3["seat"] == 2
+            await a.close()
+            await b2.close()
+
+        try:
+            _serve(main, session, "testtk")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH", None)
+            os.environ.pop("DOMINO_BOT", None)
+            main.RECONNECT_GRACE = 60.0
+        recs = load_records(path)
+        assert recs and recs[0].meta["bot_takeover"] == [2] and recs[0].meta["human_seats"] == [0, 2]
+        assert all(replay(r).ok for r in recs)

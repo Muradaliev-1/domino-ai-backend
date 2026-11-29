@@ -40,10 +40,24 @@ RECONNECT_GRACE = float(os.environ.get("DOMINO_RECONNECT_GRACE", "60"))
 
 
 def same_player(names: Dict[int, str]) -> bool:
-    """İki sekmeden aynı ad (büyük/küçük harf ve baştaki/sondaki boşluk önemsiz) → aynı kişi, takım iki eli biliyor.
-    Adların kendisi kayda yazılmaz, yalnız bu bayrak."""
-    ns = [str(names.get(s, "")).strip().casefold() for s in (0, 1)]
-    return bool(ns[0]) and ns[0] == ns[1]
+    """Bir takımın iki koltuğunda aynı ad (büyük/küçük harf ve baştaki/sondaki boşluk önemsiz) → aynı kişi, takım
+    iki eli biliyor. `names`: koltuk → ad (yalnız insan koltukları). Adların kendisi kayda yazılmaz, yalnız bu bayrak."""
+    for team in ((0, 2), (1, 3)):
+        ns = [str(names.get(s, "")).strip().casefold() for s in team]
+        if ns[0] and ns[0] == ns[1]:
+            return True
+    return False
+
+
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # karışan harf/rakam yok (I, L, O, 0, 1)
+
+
+def new_code() -> str:
+    """Özel masa davet kodu (F-02): 5 karakter, açık odalar arasında tek."""
+    while True:
+        c = "".join(secrets.choice(CODE_ALPHABET) for _ in range(5))
+        if c not in rooms:
+            return c
 
 
 # ═══════════════════════════════════════════════════════════
@@ -51,8 +65,15 @@ def same_player(names: Dict[int, str]) -> bool:
 # ═══════════════════════════════════════════════════════════
 
 class GameRoom:
-    def __init__(self, room_id: str, seed: Optional[str] = None, players: int = 4):
+    def __init__(self, room_id: str, seed: Optional[str] = None, players: int = 4, private: bool = False):
         self.room_id = room_id
+        # Özel masa (F-02): davet koduyla girilir, her koltuk insan ya da bot, oturan koltuğunu seçer, kurucu başlatır.
+        # Slot (bağlantı kimliği, katılış sırası) koltuktan ayrıdır: oturan koltuk değiştirebilir (seat_of).
+        self.private = private
+        self.seat_of: Dict[int, int] = {}          # özel masa: slot → koltuk
+        self.seat_bot: Dict[int, bool] = {}        # özel masa: boş koltuk bota mı ayrıldı (kurucu seçer)
+        self.host: Optional[int] = None            # özel masa: kurucunun slotu
+        self.next_slot = 0
         self.seed = seed
         self.players = players                     # 4: 2 insan + 2 bot; 2: 1 insan + 1 bot (R-20..R-28)
         self.game: Optional[DemoGame] = None
@@ -67,11 +88,92 @@ class GameRoom:
         self.lock = asyncio.Lock()
 
     def is_full(self) -> bool:
+        if self.private:
+            return False                           # özel masayı kurucu başlatır
         return len(self.human_slots) == (2 if self.players == 4 else 1)
 
     def player_index(self, slot: int) -> int:
-        """Slot 0 → oyuncu indeks 0, slot 1 → oyuncu indeks 2 (2 kişilikte yalnız slot 0)"""
+        """Slot 0 → oyuncu indeks 0, slot 1 → oyuncu indeks 2 (2 kişilikte yalnız slot 0). Özel masada seçilen koltuk."""
+        if self.private:
+            return self.seat_of[slot]
         return HUMAN_SEATS[slot]
+
+    def seat_names(self) -> Dict[int, str]:
+        """Koltuk → insan adı (yalnız oturan insanlar)."""
+        return {self.player_index(s): n for s, n in self.human_names.items()}
+
+    # -- özel masa (F-02)
+    def seat_order(self) -> tuple:
+        return (0, 2, 1, 3) if self.players == 4 else (0, 1)   # gelen önce partner koltuğuna
+
+    def open_seats(self) -> list:
+        taken = set(self.seat_of.values())
+        return [s for s in self.seat_order() if s not in taken and not self.seat_bot.get(s, False)]
+
+    def add_human(self, name: str) -> int:
+        slot = self.next_slot
+        self.next_slot += 1
+        self.human_names[slot] = name
+        self.tokens[slot] = secrets.token_urlsafe(18)
+        return slot
+
+    def free_slot(self, slot: int) -> None:
+        """Özel masada oyun başlamadan çıkan: koltuk boşalır, kurucuysa kurucu sıradakine geçer."""
+        for d in (self.human_slots, self.human_names, self.tokens, self.seat_of, self.gone):
+            d.pop(slot, None)
+        if self.host == slot:
+            self.host = min(self.seat_of) if self.seat_of else None
+
+    def labels(self) -> tuple:
+        """Özel masada tur sonu metni: 4 kişide tarafsız takım adı, 2 kişide oyuncu adları."""
+        if self.players == 4:
+            return ("Takım A", "Takım B", "A", "B")
+        n = self.seat_names()
+        a, b = n.get(0, "Yapay zekâ"), n.get(1, "Yapay zekâ")
+        return (a, b, a, b)
+
+    def lobby_message(self, slot: int) -> dict:
+        occupant = {seat: sl for sl, seat in self.seat_of.items()}
+        seats = []
+        for s in range(self.players):
+            sl = occupant.get(s)
+            seats.append({"seat": s, "name": self.human_names.get(sl) if sl is not None else None,
+                          "bot": sl is None and self.seat_bot.get(s, False),
+                          "away": sl is not None and sl in self.gone,
+                          "host": sl is not None and sl == self.host})
+        return {"type": "lobby", "code": self.room_id, "num_players": self.players,
+                "your_seat": self.seat_of.get(slot), "is_host": slot == self.host, "seats": seats}
+
+    async def send_lobby(self):
+        for slot in list(self.human_slots):
+            await self.send_to(slot, self.lobby_message(slot))
+
+    async def handle_seat(self, slot: int, seat) -> None:
+        if not self.private or self.game_started:
+            await self.send_to(slot, {"type": "error", "message": "Oyun başladı, koltuk değişmez."})
+            return
+        if seat not in self.open_seats():
+            await self.send_to(slot, {"type": "error", "message": "Bu koltuk boş değil."})
+            return
+        self.seat_of[slot] = seat
+        await self.send_lobby()
+
+    async def handle_bot_toggle(self, slot: int, seat, on) -> None:
+        if not self.private or self.game_started or slot != self.host:
+            await self.send_to(slot, {"type": "error", "message": "Koltukları yalnız masayı kuran ayarlar."})
+            return
+        if seat not in range(self.players) or seat in self.seat_of.values():
+            await self.send_to(slot, {"type": "error", "message": "Dolu koltuk bota verilemez."})
+            return
+        self.seat_bot[seat] = bool(on)
+        await self.send_lobby()
+
+    async def handle_start(self, slot: int) -> None:
+        if not self.private or slot != self.host:
+            await self.send_to(slot, {"type": "error", "message": "Oyunu masayı kuran başlatır."})
+            return
+        if not self.game_started:
+            await self.start_game()
 
     async def broadcast_draws(self):
         """Son hamleden sonra motorun yaptığı zorunlu çekişler (R-21): kim, kaç taş. Taşların kendisi gizli (R-28)."""
@@ -97,7 +199,7 @@ class GameRoom:
 
     def game_state_message(self, for_slot: int) -> dict:
         """Bir oyuncuya özel oyun durumu — yalnız kendi eli görünür"""
-        return self.game.state_for(self.player_index(for_slot), self.human_names)
+        return self.game.state_for(self.player_index(for_slot), self.human_names, self.seat_names())
 
     async def send_states(self):
         for slot in list(self.human_slots):
@@ -106,8 +208,12 @@ class GameRoom:
     async def start_game(self):
         """Yeni tur (maç bittiyse yeni maç). Tur ortasında çağrılmaz."""
         if self.game is None:
-            self.game = DemoGame(seed=self.seed, room_id=self.room_id, players=self.players)
-        self.game.team_full_info = self.players == 4 and same_player(self.human_names)
+            # özel masada oturan insanların koltukları (boş kalanları bot oynar); otomatik odada sabit düzen
+            self.game = DemoGame(seed=self.seed, room_id=self.room_id, players=self.players,
+                                 human_seats=sorted(self.seat_names()) if self.private else None)
+            if self.private:
+                self.game.team_labels = self.labels()
+        self.game.team_full_info = self.players == 4 and same_player(self.seat_names())
         self.game.start_round()
         self.game_started = True
 
@@ -115,6 +221,7 @@ class GameRoom:
             "type":    "game_started",
             "message": self.game.opening_text(),
             "players": self.human_names,
+            "seat_names": self.seat_names(),
         })
         await self.send_states()
         # Frontend ilk durumu 100 ms gecikmeyle işliyor (GameScene firstState); bot ondan önce oynarsa eski durum
@@ -222,12 +329,37 @@ async def expire_seat(room_id: str, slot: int, gone_at: float):
     room = rooms.get(room_id)
     if room is None or room.gone.get(slot) != gone_at:
         return                                     # döndü ya da oda zaten yok
+    if room.private:
+        room.gone.pop(slot, None)
+        if not room.game_started:                  # lobide dönmeyen: koltuk boşalır
+            room.free_slot(slot)
+            if not room.seat_of:
+                rooms.pop(room_id, None)
+            else:
+                await room.send_lobby()
+        elif not room.human_slots and not room.gone:
+            rooms.pop(room_id, None)               # masada kimse kalmadı
+        else:
+            await take_over(room, slot)            # jeton kalır: dönen koltuğunu geri alır
+        return
     room.gone.pop(slot, None)
     room.tokens.pop(slot, None)
     if not room.human_slots:
         rooms.pop(room_id, None)
         if waiting_room == room_id:
             waiting_room = None
+
+
+async def take_over(room: "GameRoom", slot: int):
+    """Özel masada dönmeyen (ya da çıkan) oyuncunun koltuğunu bot oynar (F-02); yalnız o koltuğun gözlemiyle."""
+    seat = room.player_index(slot)
+    async with room.lock:
+        room.game.take_over(seat)
+        await room.broadcast({"type": "player_left", "slot": slot, "seat": seat, "bot": True,
+                              "message": f"{room.human_names.get(slot, '')} yerine yapay zekâ oynuyor."})
+        await room.send_states()
+        if not room.game.round_over:
+            await room.maybe_agent_move()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -260,7 +392,8 @@ async def root():
 async def list_rooms():
     return {
         "active_rooms": len(rooms),
-        "waiting":      waiting_room is not None
+        "waiting":      waiting_room is not None,
+        "private_rooms": sum(1 for r in rooms.values() if r.private),
     }
 
 
@@ -274,7 +407,7 @@ async def get_records():
 
 @app.websocket("/ws/{player_name}")
 async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[str] = None,
-                             mode: Optional[str] = None):
+                             mode: Optional[str] = None, create: Optional[str] = None, code: Optional[str] = None):
     global waiting_room
 
     await ws.accept()
@@ -298,19 +431,67 @@ async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[st
             "token":   room.tokens[slot],
             "resumed": True,
             "message": "Yeniden bağlandın.",
-            "waiting": not room.is_full(),
+            "waiting": not room.is_full() and not room.game_started,
             "num_players": room.players,
+            "seat": room.player_index(slot),
+            "private": room.private,
+            "code": room.room_id if room.private else None,
         }, ensure_ascii=False))
+        seat_no = room.player_index(slot)
+        if room.private and room.game is not None and seat_no in room.game.taken_over:
+            async with room.lock:                  # koltuk yeniden insanın (bot devralmıştı)
+                room.game.release(seat_no)
+            for other in list(room.human_slots):
+                if other != slot:
+                    await room.send_to(other, room.game_state_message(other))
         async with room.lock:
             await room.resync(slot)
+        if room.private and not room.game_started:
+            await room.send_lobby()
         for other in list(room.human_slots):
             if other != slot:
-                await room.send_to(other, {"type": "player_back", "slot": slot,
+                await room.send_to(other, {"type": "player_back", "slot": slot, "seat": room.player_index(slot),
                                            "message": f"{room.human_names.get(slot, '')} geri döndü."})
         if room.is_full() and not room.game_started:
             async with room.lock:
                 if not room.game_started:
                     await room.start_game()
+        await _message_loop(ws, room, room_id, slot, player_name)
+        return
+
+    # Özel masa (F-02): create=2|4 kurar (kurucu 0. koltukta), code=KOD katılır (ilk boş koltuğa, sonra seçer)
+    if create in ("2", "4") or code is not None:
+        if create in ("2", "4"):
+            room_id = new_code()
+            room = GameRoom(room_id, seed=ROOM_SEED, players=int(create), private=True)
+            rooms[room_id] = room
+            slot = room.add_human(player_name)
+            room.seat_of[slot] = 0
+            room.host = slot
+        else:
+            room_id = code.strip().upper()
+            room = rooms.get(room_id)
+            reason = None
+            if room is None or not room.private:
+                reason, text = "no_room", "Bu kodla masa bulunamadı."
+            elif room.game_started:
+                reason, text = "started", "Bu masada oyun başladı."
+            elif not room.open_seats():
+                reason, text = "full", "Masa dolu."
+            if reason:
+                await ws.send_text(json.dumps({"type": "error", "fatal": True, "reason": reason, "message": text},
+                                              ensure_ascii=False))
+                await ws.close(code=4001)
+                return
+            slot = room.add_human(player_name)
+            room.seat_of[slot] = room.open_seats()[0]
+        room.human_slots[slot] = ws
+        await ws.send_text(json.dumps({
+            "type": "joined", "room_id": room_id, "slot": slot, "token": room.tokens[slot], "resumed": False,
+            "message": f"Masa {room_id}", "num_players": room.players, "waiting": True,
+            "seat": room.player_index(slot), "private": True, "code": room_id,
+        }, ensure_ascii=False))
+        await room.send_lobby()
         await _message_loop(ws, room, room_id, slot, player_name)
         return
 
@@ -346,6 +527,8 @@ async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[st
                     else "2 kişilik oyun: sen ve yapay zekâ."),
         "num_players": room.players,
         "waiting": not room.is_full(),
+        "seat": room.player_index(slot),
+        "private": False,
     }, ensure_ascii=False))
 
     if room.is_full() and not room.game_started:
@@ -363,10 +546,23 @@ async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[st
 
 
 async def _message_loop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int, player_name: str):
+    left = False
     try:
         while True:
             data = await ws.receive_text()
             msg  = json.loads(data)
+
+            if msg.get("type") in ("seat", "bot", "start"):      # özel masa lobisi (F-02)
+                async with room.lock:
+                    if msg["type"] == "seat":
+                        await room.handle_seat(slot, msg.get("seat"))
+                    elif msg["type"] == "bot":
+                        await room.handle_bot_toggle(slot, msg.get("seat"), msg.get("on", True))
+                    else:
+                        await room.handle_start(slot)
+            elif msg.get("type") == "leave":                    # bilerek çıkış: koltuk beklenmez
+                left = True
+                break
 
             if msg.get("type") == "move":
                 async with room.lock:
@@ -382,15 +578,40 @@ async def _message_loop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int
     except Exception as ex:
         if not isinstance(ex, WebSocketDisconnect):
             print(f"[WS] Hata: {ex}")
-    await _drop(ws, room, room_id, slot, player_name)
+    await _drop(ws, room, room_id, slot, player_name, left)
 
 
-async def _drop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int, player_name: str):
+async def _drop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int, player_name: str, left: bool = False):
     """Bağlantı koptu: yalnız koltuktaki bağlantı buysa (yenisi gelmediyse) koltuk RECONNECT_GRACE sn tutulur."""
     if room.human_slots.get(slot) is not ws:
         return                                     # yerine yeni bağlantı geldi (yeniden bağlanma)
     global waiting_room
     room.human_slots.pop(slot, None)
+    if room.private:
+        if left and not room.game_started:         # lobiden çıktı: koltuk hemen boşalır
+            room.free_slot(slot)
+            if not room.seat_of:
+                rooms.pop(room_id, None)
+            else:
+                await room.send_lobby()
+            return
+        if left and not room.human_slots and not room.gone:
+            rooms.pop(room_id, None)               # son insan masadan çıktı
+            return
+        if left:                                   # oyundan çıktı: yerine hemen bot
+            room.gone.pop(slot, None)
+            await take_over(room, slot)
+            return
+        gone_at = time.monotonic()
+        room.gone[slot] = gone_at
+        if room.game_started:
+            await room.broadcast({"type": "player_left", "slot": slot, "seat": room.player_index(slot),
+                                  "grace": RECONNECT_GRACE,
+                                  "message": f"{player_name} bağlantısı koptu, bekleniyor..."})
+        else:
+            await room.send_lobby()
+        asyncio.create_task(expire_seat(room_id, slot, gone_at))   # özel masa: lobide boşalır, oyunda bot devralır
+        return
     if not room.game_started:
         # oyun başlamadan çıkan (bekleme odası): koltuk tutulmaz, eski davranış. Tutulsaydı sonraki gelen
         # yarım odaya düşüp başlamayan oyunda beklerdi.
