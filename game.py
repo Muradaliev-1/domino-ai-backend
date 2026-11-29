@@ -32,6 +32,23 @@ DEFAULT_BOT = "ismcts-rand@200"
 DEFAULT_BOT_2P = "greedy"           # arama ajanları 4 kişilik; 2 kişide gücü ölçülmedi
 SEATS = {4: ((0, 2), (1, 3)), 2: ((0,), (1,))}   # oyuncu sayısı → (insan, bot) koltukları
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+# Zorluk seviyeleri (A-12): yalnız 4 kişilik masada. 2 kişide bot hep `greedy`: DMC ağı ve arama 4 kişilik
+# gözlemle eğitildi/ölçüldü. Eğitilmiş ağ tezin Faz 5 ajanı E-04r_l1 (tez results/models, f82f9c9).
+MODEL_PATH = os.path.join(BACKEND_DIR, "models", "E-04r_l1.npz")
+LEVELS = {
+    "kolay": "greedy",                                         # açgözlü
+    "orta": "dmc:" + MODEL_PATH,                               # eğitilmiş ağ (DMC), ~0,5 ms/karar
+    "zor": DEFAULT_BOT,                                        # arama (ISMCTS, ağırlıklı determinizasyon)
+    "usta": "hyb-rand@200:c=1.0:lam=0.5:net=" + MODEL_PATH,  # arama + eğitilmiş ağ (tez E-06 seçimi)
+}
+DEFAULT_LEVEL = "zor"
+
+
+def level_bot(level: Optional[str], players: int) -> Optional[str]:
+    """Seviye → ajan adı; 2 kişide ya da bilinmeyen seviyede None (DemoGame varsayılanı)."""
+    if players != 4 or level not in LEVELS:
+        return None
+    return LEVELS[level]
 
 
 def domino_version() -> str:

@@ -112,6 +112,11 @@ MUTANTS = [
     ("çekiş: dokunuş yayınlanmıyor", "main.py", "        await self.broadcast({\"type\": \"drew\", \"player\": p, \"count\": 1,",
      "        await self.send_to(-1, {\"type\": \"drew\", \"player\": p, \"count\": 1,"),
     ("2p: oyun 4 kişilik açılıyor", "main.py", "room = GameRoom(room_id, seed=ROOM_SEED, players=2)", "room = GameRoom(room_id, seed=ROOM_SEED)"),
+    # yapay zekâ seviyeleri (A-12)
+    ("seviye: oyuna verilmiyor", "main.py", "                                 bot=level_bot(self.level, self.players),\n", ""),
+    ("seviye: orta eğitilmiş ağ değil", "game.py", '"orta": "dmc:" + MODEL_PATH,', '"orta": "greedy",'),
+    ("seviye: 2 kişide de uygulanıyor", "game.py", "if players != 4 or level not in LEVELS:", "if level not in LEVELS:"),
+    ("seviye: masa kurarken okunmuyor", "main.py", "private=True, level=level)", "private=True)"),
 ]
 
 
@@ -126,7 +131,7 @@ def run_tests(root, only=None):
 def copy_tree(dst):
     for name in ("game.py", "main.py", "DOMINO_VERSION"):
         shutil.copy2(os.path.join(HERE, name), dst)
-    for d in ("domino", "tests", "tools"):
+    for d in ("domino", "tests", "tools", "models"):
         shutil.copytree(os.path.join(HERE, d), os.path.join(dst, d), ignore=shutil.ignore_patterns("__pycache__"))
 
 

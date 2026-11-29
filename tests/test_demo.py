@@ -10,6 +10,9 @@ T-DM5  WebSocket uçtan uca: gerçek uvicorn sunucusu + iki websockets istemcisi
        ekrana gelen maç skoru referansla aynı, 'Tekrar Oyna' tur ortasında yeni tur başlatmaz.
 T-DM7  Aynı ad iki sekmeden → kayıt meta'sında team_full_info True (farklı ad → False); adın kendisi kayda yazılmaz.
 T-DM6  (kalktı, A-11: motor çatallandı; motor testleri tests/test_*.py içinde)
+T-DM14 Yapay zekâ seviyesi (A-12): kolay/orta/zor/usta → ajan adı; eğitilmiş ağ (models/E-04r_l1.npz) yüklenir,
+       her seviye yasal hamleyle tam tur oynar; özel masada level=orta kayda DMC ajanı olarak yazılır, lobide görünür;
+       2 kişide ve bilinmeyen seviyede varsayılan bot.
 """
 import asyncio
 import copy
@@ -1173,3 +1176,74 @@ def test_DM13_manual_draw_one_by_one():
                 assert 1 not in g1.pending
             else:
                 g1.human_move(0, human_choice(g1, rng))
+
+
+# ── T-DM14 yapay zekâ seviyeleri (A-12) ─────────────────────
+
+def test_DM14_levels_map_and_play():
+    from domino.arena import l1_deal, play_round
+    assert os.path.isfile(game.MODEL_PATH)
+    assert set(game.LEVELS) == {"kolay", "orta", "zor", "usta"}
+    assert game.level_bot("kolay", 4) == "greedy"
+    assert game.level_bot("orta", 4).startswith("dmc:") and game.level_bot("orta", 4).endswith("E-04r_l1.npz")
+    assert game.level_bot("zor", 4) == game.DEFAULT_BOT
+    assert game.level_bot("usta", 4).startswith("hyb-") and ":net=" in game.level_bot("usta", 4)
+    assert game.level_bot("orta", 2) is None and game.level_bot("yok", 4) is None and game.level_bot(None, 4) is None
+    assert DemoGame(seed="lv", players=4, bot=game.level_bot("orta", 4)).bot == game.LEVELS["orta"]
+    assert DemoGame(seed="lv", players=2, bot=game.level_bot("orta", 2)).bot == game.DEFAULT_BOT_2P
+    for lv, spec in game.LEVELS.items():
+        if lv == "zor":
+            spec = "ismcts-rand@20"                 # hız için; aynı aile
+        if lv == "usta":
+            spec = spec.replace("@200", "@20")
+        rnd = l1_deal(3, 0)
+        play_round(rnd, [make_agent(spec, f"lv:{lv}:{k}") for k in range(4)])
+        assert rnd.is_over, lv
+
+
+def test_DM14b_private_table_level_websocket():
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "lv.jsonl")
+        os.environ["DOMINO_RECORD_PATH"] = path
+        import main
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            # bilinmeyen seviye → varsayılan (zor)
+            x = await websockets.connect(uri + "Xan?create=4&level=imkansiz")
+            json.loads(await x.recv())
+            assert (await _recv_type(x, ("lobby",)))["level"] == "zor"
+            await x.close()
+            # 2 kişide seviye yok
+            y = await websockets.connect(uri + "Yus?create=2&level=orta")
+            json.loads(await y.recv())
+            assert (await _recv_type(y, ("lobby",)))["level"] is None
+            await y.close()
+            a = await websockets.connect(uri + "Ayla?create=4&level=orta")
+            ja = json.loads(await a.recv())
+            assert ja["seat"] == 0
+            la = await _recv_type(a, ("lobby",))
+            assert la["level"] == "orta"
+            b = await websockets.connect(uri + "Bora?code=" + ja["code"])
+            jb = json.loads(await b.recv())
+            assert jb["seat"] == 2 and (await _recv_type(b, ("lobby",)))["level"] == "orta"
+            await a.send(json.dumps({"type": "start"}))
+            fa = await _recv_type(a, ("game_state",))
+            fb = await _recv_type(b, ("game_state",))
+            assert fa["bot_seats"] == [1, 3]
+            await _play_round({"a": a, "b": b}, random.Random(14), {"a": fa, "b": fb})
+            await a.close()
+            await b.close()
+
+        try:
+            _serve(main, session, "testlv")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH", None)
+        recs = load_records(path)
+        assert len(recs) == 1 and replay(recs[0]).ok
+        assert recs[0].meta["bots"] == game.LEVELS["orta"]

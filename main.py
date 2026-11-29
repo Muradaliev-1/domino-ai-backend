@@ -30,7 +30,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from domino.engine import IllegalMove
-from game import DemoGame, HUMAN_SEATS, bot_name, domino_version, move_to_dict, record_path
+from game import (DEFAULT_LEVEL, LEVELS, DemoGame, HUMAN_SEATS, bot_name, domino_version, level_bot, move_to_dict,
+                  record_path)
 
 BOT_DELAY = float(os.environ.get("DOMINO_BOT_DELAY", "0.8"))
 START_DELAY = 0.6   # tur başında ilk bot hamlesinden önce bekleme (sn), bkz. start_game
@@ -65,8 +66,11 @@ def new_code() -> str:
 # ═══════════════════════════════════════════════════════════
 
 class GameRoom:
-    def __init__(self, room_id: str, seed: Optional[str] = None, players: int = 4, private: bool = False):
+    def __init__(self, room_id: str, seed: Optional[str] = None, players: int = 4, private: bool = False,
+                 level: Optional[str] = None):
         self.room_id = room_id
+        # özel masa: kurucunun seçtiği yapay zekâ seviyesi (A-12); yalnız 4 kişide anlamlı, yoksa varsayılan bot
+        self.level = level if players == 4 and level in LEVELS else None
         # Özel masa (F-02): davet koduyla girilir, her koltuk insan ya da bot, oturan koltuğunu seçer, kurucu başlatır.
         # Slot (bağlantı kimliği, katılış sırası) koltuktan ayrıdır: oturan koltuk değiştirebilir (seat_of).
         self.private = private
@@ -142,7 +146,8 @@ class GameRoom:
                           "away": sl is not None and sl in self.gone,
                           "host": sl is not None and sl == self.host})
         return {"type": "lobby", "code": self.room_id, "num_players": self.players,
-                "your_seat": self.seat_of.get(slot), "is_host": slot == self.host, "seats": seats}
+                "your_seat": self.seat_of.get(slot), "is_host": slot == self.host, "seats": seats,
+                "level": self.level or (DEFAULT_LEVEL if self.players == 4 else None)}
 
     async def send_lobby(self):
         for slot in list(self.human_slots):
@@ -223,6 +228,7 @@ class GameRoom:
         if self.game is None:
             # özel masada oturan insanların koltukları (boş kalanları bot oynar); otomatik odada sabit düzen
             self.game = DemoGame(seed=self.seed, room_id=self.room_id, players=self.players,
+                                 bot=level_bot(self.level, self.players),
                                  human_seats=sorted(self.seat_names()) if self.private else None)
             if self.private:
                 self.game.team_labels = self.labels()
@@ -421,7 +427,8 @@ async def get_records():
 
 @app.websocket("/ws/{player_name}")
 async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[str] = None,
-                             mode: Optional[str] = None, create: Optional[str] = None, code: Optional[str] = None):
+                             mode: Optional[str] = None, create: Optional[str] = None, code: Optional[str] = None,
+                             level: Optional[str] = None):
     global waiting_room
 
     await ws.accept()
@@ -477,7 +484,7 @@ async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[st
     if create in ("2", "4") or code is not None:
         if create in ("2", "4"):
             room_id = new_code()
-            room = GameRoom(room_id, seed=ROOM_SEED, players=int(create), private=True)
+            room = GameRoom(room_id, seed=ROOM_SEED, players=int(create), private=True, level=level)
             rooms[room_id] = room
             slot = room.add_human(player_name)
             room.seat_of[slot] = 0
