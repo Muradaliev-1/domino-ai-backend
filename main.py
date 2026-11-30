@@ -343,7 +343,6 @@ def find_seat(token: Optional[str]):
 
 async def expire_seat(room_id: str, slot: int, gone_at: float):
     """Süre dolduğunda hâlâ dönmemişse koltuğu bırak; odada kimse kalmadıysa odayı sil."""
-    global waiting_room
     await asyncio.sleep(RECONNECT_GRACE)
     room = rooms.get(room_id)
     if room is None or room.gone.get(slot) != gone_at:
@@ -365,8 +364,7 @@ async def expire_seat(room_id: str, slot: int, gone_at: float):
     room.tokens.pop(slot, None)
     if not room.human_slots:
         rooms.pop(room_id, None)
-        if waiting_room == room_id:
-            waiting_room = None
+        unwait(room_id)
 
 
 async def take_over(room: "GameRoom", slot: int):
@@ -397,8 +395,14 @@ app.add_middleware(
 
 # Aktif odalar
 rooms: Dict[str, GameRoom] = {}
-# Bekleyen oda (dolmamış)
-waiting_room: Optional[str] = None
+# Bekleyen odalar (dolmamış otomatik 4 kişilik oda), yapay zekâ seviyesine göre (A-12): seviye -> oda_id.
+# Aynı seviyeyi seçenler eşleşir; seviyesiz gelen varsayılan seviyenin kuyruğuna girer.
+waiting_rooms: Dict[str, str] = {}
+
+
+def unwait(room_id: str):
+    for k in [k for k, v in waiting_rooms.items() if v == room_id]:
+        del waiting_rooms[k]
 # Testler için: yeni odaların maç tohumu (None = rastgele)
 ROOM_SEED: Optional[str] = None
 
@@ -412,7 +416,8 @@ async def root():
 async def list_rooms():
     return {
         "active_rooms": len(rooms),
-        "waiting":      waiting_room is not None,
+        "waiting":      bool(waiting_rooms),
+        "waiting_levels": sorted(waiting_rooms),
         "private_rooms": sum(1 for r in rooms.values() if r.private),
     }
 
@@ -429,7 +434,6 @@ async def get_records():
 async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[str] = None,
                              mode: Optional[str] = None, create: Optional[str] = None, code: Optional[str] = None,
                              level: Optional[str] = None):
-    global waiting_room
 
     await ws.accept()
 
@@ -522,17 +526,17 @@ async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[st
         room = GameRoom(room_id, seed=ROOM_SEED, players=2)
         rooms[room_id] = room
         slot = 0
-    elif waiting_room and waiting_room in rooms:
-        room_id = waiting_room
+    elif waiting_rooms.get(level if level in LEVELS else DEFAULT_LEVEL) in rooms:
+        room_id = waiting_rooms.pop(level if level in LEVELS else DEFAULT_LEVEL)
         room    = rooms[room_id]
         slot    = 1
-        waiting_room = None
     else:
+        # seviyesiz: GameRoom.level None, bot sunucu varsayılanı (DOMINO_BOT); kuyrukta varsayılan seviye sayılır
         room_id      = str(uuid.uuid4())[:8]
-        room         = GameRoom(room_id, seed=ROOM_SEED)
+        room         = GameRoom(room_id, seed=ROOM_SEED, level=level)
         rooms[room_id] = room
         slot         = 0
-        waiting_room = room_id
+        waiting_rooms[level if level in LEVELS else DEFAULT_LEVEL] = room_id
 
     room.human_slots[slot] = ws
     room.human_names[slot] = player_name
@@ -550,6 +554,7 @@ async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[st
         "waiting": not room.is_full(),
         "seat": room.player_index(slot),
         "private": False,
+        "level": room.level or (DEFAULT_LEVEL if room.players == 4 else None),
     }, ensure_ascii=False))
 
     if room.is_full() and not room.game_started:
@@ -610,7 +615,6 @@ async def _drop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int, player
     """Bağlantı koptu: yalnız koltuktaki bağlantı buysa (yenisi gelmediyse) koltuk RECONNECT_GRACE sn tutulur."""
     if room.human_slots.get(slot) is not ws:
         return                                     # yerine yeni bağlantı geldi (yeniden bağlanma)
-    global waiting_room
     room.human_slots.pop(slot, None)
     if room.private:
         if left and not room.game_started:         # lobiden çıktı: koltuk hemen boşalır
@@ -644,8 +648,7 @@ async def _drop(ws: WebSocket, room: "GameRoom", room_id: str, slot: int, player
         room.human_names.pop(slot, None)
         if not room.human_slots:
             rooms.pop(room_id, None)
-            if waiting_room == room_id:
-                waiting_room = None
+            unwait(room_id)
         return
     gone_at = time.monotonic()
     room.gone[slot] = gone_at

@@ -13,6 +13,8 @@ T-DM6  (kalktı, A-11: motor çatallandı; motor testleri tests/test_*.py içind
 T-DM14 Yapay zekâ seviyesi (A-12): kolay/orta/zor/usta → ajan adı; eğitilmiş ağ (models/E-04r_l1.npz) yüklenir,
        her seviye yasal hamleyle tam tur oynar; özel masada level=orta kayda DMC ajanı olarak yazılır, lobide görünür;
        2 kişide ve bilinmeyen seviyede varsayılan bot.
+T-DM15 Otomatik 4 kişilik oda seviyeye göre eşleşir (A-12): aynı seviyeyi seçen iki kişi aynı odada, farklı seviye
+       ayrı bekler; joined mesajında level; oyun o seviyenin botuyla oynanır; çıkan bekleyen kuyruktan düşer.
 """
 import asyncio
 import copy
@@ -339,7 +341,7 @@ def test_DM5_websocket_end_to_end():
         main.BOT_DELAY = 0.0
         main.ROOM_SEED = "testws"
         main.rooms.clear()
-        main.waiting_room = None
+        main.waiting_rooms.clear()
         port = _free_port()
         server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning"))
         th = threading.Thread(target=server.run, daemon=True)
@@ -501,7 +503,7 @@ def test_DM8_reconnect_with_token_keeps_seat():
         main.ROOM_SEED = "testrc"
         main.RECONNECT_GRACE = 30.0
         main.rooms.clear()
-        main.waiting_room = None
+        main.waiting_rooms.clear()
         port = _free_port()
         server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning"))
         th = threading.Thread(target=server.run, daemon=True)
@@ -603,7 +605,7 @@ async def _reconnect_session(port, main):
     assert jw["slot"] == 0 and jw["waiting"]
     await w.close()
     await asyncio.sleep(0.3)
-    assert jw["room_id"] not in main.rooms and main.waiting_room is None
+    assert jw["room_id"] not in main.rooms and not main.waiting_rooms
     p1 = await websockets.connect(uri + "P")
     p2 = await websockets.connect(uri + "Q")
     jp1, jp2 = json.loads(await p1.recv()), json.loads(await p2.recv())
@@ -735,7 +737,7 @@ def test_DM9c_two_player_websocket():
         main.BOT_DELAY = 0.0
         main.ROOM_SEED = "testws2p"
         main.rooms.clear()
-        main.waiting_room = None
+        main.waiting_rooms.clear()
         port = _free_port()
         server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning"))
         th = threading.Thread(target=server.run, daemon=True)
@@ -752,7 +754,7 @@ def test_DM9c_two_player_websocket():
                 joined = json.loads(await ws.recv())
                 assert joined["type"] == "joined" and joined["slot"] == 0 and not joined["waiting"]
                 assert joined["num_players"] == 2
-                assert main.waiting_room is None                    # 4 kişilik bekleme odası etkilenmez
+                assert not main.waiting_rooms                    # 4 kişilik bekleme odası etkilenmez
                 acted = None
                 while log["overs"] < 3:
                     msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
@@ -853,7 +855,7 @@ def _serve(main, coro_fn, seed):
     main.BOT_DELAY = 0.0
     main.ROOM_SEED = seed
     main.rooms.clear()
-    main.waiting_room = None
+    main.waiting_rooms.clear()
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning"))
     th = threading.Thread(target=server.run, daemon=True)
@@ -916,7 +918,7 @@ def test_DM11_private_table_four_players():
             ja = json.loads(await a.recv())
             assert ja["type"] == "joined" and ja["private"] and ja["seat"] == 0 and ja["waiting"]
             code = ja["code"]
-            assert len(code) == 5 and set(code) <= set(main.CODE_ALPHABET) and main.waiting_room is None
+            assert len(code) == 5 and set(code) <= set(main.CODE_ALPHABET) and not main.waiting_rooms
             la = await _recv_type(a, ("lobby",))
             assert la["is_host"] and la["your_seat"] == 0 and la["num_players"] == 4 and la["code"] == code
             assert [s["name"] for s in la["seats"]] == ["Ayla", None, None, None]
@@ -971,7 +973,7 @@ def test_DM11_private_table_four_players():
             jz = json.loads(await z.recv())
             assert jz["type"] == "error" and jz["reason"] == "started"
             await z.close()
-            assert main.waiting_room is None
+            assert not main.waiting_rooms
             rng = random.Random(4)
             res = await _play_round({"a": a, "b": b, "c": c}, rng, firsts)
             overs = [o for o, _ in res]
@@ -1242,6 +1244,55 @@ def test_DM14b_private_table_level_websocket():
 
         try:
             _serve(main, session, "testlv")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH", None)
+        recs = load_records(path)
+        assert len(recs) == 1 and replay(recs[0]).ok
+        assert recs[0].meta["bots"] == game.LEVELS["orta"]
+
+
+def test_DM15_auto_room_level_matchmaking():
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "alv.jsonl")
+        os.environ["DOMINO_RECORD_PATH"] = path
+        import main
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            a = await websockets.connect(uri + "Ayla?level=orta")
+            ja = json.loads(await a.recv())
+            assert ja["slot"] == 0 and ja["waiting"] and ja["level"] == "orta"
+            assert main.waiting_rooms == {"orta": ja["room_id"]}
+            # farklı seviye: aynı odaya düşmez, kendi kuyruğunda bekler
+            u = await websockets.connect(uri + "Ugur?level=usta")
+            ju = json.loads(await u.recv())
+            assert ju["slot"] == 0 and ju["room_id"] != ja["room_id"] and ju["level"] == "usta"
+            # seviyesiz gelen varsayılan (zor) kuyruğuna
+            z = await websockets.connect(uri + "Zeyn")
+            jz = json.loads(await z.recv())
+            assert jz["slot"] == 0 and jz["level"] == "zor" and set(main.waiting_rooms) == {"orta", "usta", "zor"}
+            # bekleyen vazgeçer: kuyruktan düşer
+            await u.close()
+            await z.close()
+            await asyncio.sleep(0.3)
+            assert set(main.waiting_rooms) == {"orta"}
+            b = await websockets.connect(uri + "Bora?level=orta")
+            jb = json.loads(await b.recv())
+            assert jb["slot"] == 1 and jb["room_id"] == ja["room_id"] and jb["level"] == "orta"
+            assert not main.waiting_rooms
+            fa = await _recv_type(a, ("game_state",))
+            fb = await _recv_type(b, ("game_state",))
+            await _play_round({"a": a, "b": b}, random.Random(15), {"a": fa, "b": fb})
+            await a.close()
+            await b.close()
+
+        try:
+            _serve(main, session, "testalv")
         finally:
             os.environ.pop("DOMINO_RECORD_PATH", None)
         recs = load_records(path)

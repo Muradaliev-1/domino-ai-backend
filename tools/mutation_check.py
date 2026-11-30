@@ -117,6 +117,9 @@ MUTANTS = [
     ("seviye: orta eğitilmiş ağ değil", "game.py", '"orta": "dmc:" + MODEL_PATH,', '"orta": "greedy",'),
     ("seviye: 2 kişide de uygulanıyor", "game.py", "if players != 4 or level not in LEVELS:", "if level not in LEVELS:"),
     ("seviye: masa kurarken okunmuyor", "main.py", "private=True, level=level)", "private=True)"),
+    ("otomatik oda: kuyruk seviyeye bakmıyor", "main.py", "waiting_rooms[level if level in LEVELS else DEFAULT_LEVEL] = room_id", "waiting_rooms[DEFAULT_LEVEL] = room_id"),
+    ("otomatik oda: seviye oyuna verilmiyor", "main.py", "GameRoom(room_id, seed=ROOM_SEED, level=level)", "GameRoom(room_id, seed=ROOM_SEED)"),
+    ("otomatik oda: vazgeçen kuyrukta kalıyor", "main.py", "            rooms.pop(room_id, None)\n            unwait(room_id)\n", "            rooms.pop(room_id, None)\n"),
 ]
 
 
