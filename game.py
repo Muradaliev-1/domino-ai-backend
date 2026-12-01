@@ -358,6 +358,12 @@ class DemoGame:
             "round_winner_team": res.winner_team,
             "match": m.public_state(),
             "match_winner": m.winner,
+            # dil bağımsız ayrıntı (Ü1: metni arayüz kurar)
+            "round_no": m.round_no,
+            "points": res.points,
+            "pot_add": res.pot_add if res.winner_team is None else 0,
+            "waiting13": (m.pending[res.winner_team] if res.winner_team is not None and m.pending[res.winner_team]
+                          and not m.unlocked[res.winner_team] else 0),
         }
 
     def opening_text(self) -> str:

@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import importlib  # noqa: E402
 
-# test_demo: uygulama (oda, protokol, 2 kişilik akış). Diğerleri: motor testleri, tezden çatallandı (A-11).
-DEMO = ["test_demo"]
+# test_demo: uygulama (oda, protokol, 2 kişilik akış); test_roomhub: oda katmanı, sahte oyunla (Ü1). Diğerleri: motor testleri, tezden çatallandı (A-11).
+DEMO = ["test_demo", "test_roomhub"]
 ENGINE = ["tests.test_round", "tests.test_match", "tests.test_invariants", "tests.test_belief", "tests.test_info",
           "tests.test_record", "tests.test_agents", "tests.test_oracle", "tests.test_search", "tests.test_weighted",
           "tests.test_two_player"]

@@ -15,6 +15,8 @@ T-DM14 Yapay zekâ seviyesi (A-12): kolay/orta/zor/usta → ajan adı; eğitilmi
        2 kişide ve bilinmeyen seviyede varsayılan bot.
 T-DM15 Otomatik 4 kişilik oda seviyeye göre eşleşir (A-12): aynı seviyeyi seçen iki kişi aynı odada, farklı seviye
        ayrı bekler; joined mesajında level; oyun o seviyenin botuyla oynanır; çıkan bekleyen kuyruktan düşer.
+T-DM16 Dil bağımsız alanlar (Ü1): hatada reason kodu, tur başında round_no/starter, tur sonunda round_no/points/
+       pot_add/waiting13 (arayüz metni kendi dilinde kurar).
 """
 import asyncio
 import copy
@@ -338,8 +340,8 @@ def test_DM5_websocket_end_to_end():
         os.environ["DOMINO_RECORD_PATH"] = path
         os.environ["DOMINO_BOT"] = "ismcts@10"
         import main
-        main.BOT_DELAY = 0.0
-        main.ROOM_SEED = "testws"
+        main.domino_session.BOT_DELAY = 0.0
+        main.roomhub.ROOM_SEED = "testws"
         main.rooms.clear()
         main.waiting_rooms.clear()
         port = _free_port()
@@ -461,8 +463,8 @@ def test_DM7_same_name_marks_team_full_info():
         async def send_text(self, _):
             pass
 
-    old = main.START_DELAY
-    main.START_DELAY = 0
+    old = main.domino_session.START_DELAY
+    main.domino_session.START_DELAY = 0
     try:
         for names, expect in (({0: "Murad", 1: "MURAD"}, True), ({0: "Murad", 1: "Ali"}, False)):
             with tempfile.TemporaryDirectory() as d:
@@ -484,7 +486,7 @@ def test_DM7_same_name_marks_team_full_info():
                 text = json.dumps(rec, ensure_ascii=False).casefold()
                 assert "murad" not in text and "ali\"" not in text
     finally:
-        main.START_DELAY = old
+        main.domino_session.START_DELAY = old
 
 
 # ── T-DM8 yeniden bağlanma (D-32) ────────────────────────────
@@ -499,9 +501,9 @@ def test_DM8_reconnect_with_token_keeps_seat():
         os.environ["DOMINO_RECORD_PATH"] = os.path.join(d, "rc.jsonl")
         os.environ["DOMINO_BOT"] = "ismcts@10"
         import main
-        main.BOT_DELAY = 0.0
-        main.ROOM_SEED = "testrc"
-        main.RECONNECT_GRACE = 30.0
+        main.domino_session.BOT_DELAY = 0.0
+        main.roomhub.ROOM_SEED = "testrc"
+        main.roomhub.RECONNECT_GRACE = 30.0
         main.rooms.clear()
         main.waiting_rooms.clear()
         port = _free_port()
@@ -519,7 +521,7 @@ def test_DM8_reconnect_with_token_keeps_seat():
             th.join(10)
             os.environ.pop("DOMINO_RECORD_PATH", None)
             os.environ.pop("DOMINO_BOT", None)
-            main.RECONNECT_GRACE = 60.0
+            main.roomhub.RECONNECT_GRACE = 60.0
         recs = load_records(os.path.join(d, "rc.jsonl"))
         assert len(recs) == 1 and replay(recs[0]).ok
 
@@ -619,7 +621,7 @@ async def _reconnect_session(port, main):
     await c.close()
 
     # 6) süre dolunca jeton geçersiz: koltuk bırakılır, aynı jetonla dönen yeni odaya düşer
-    main.RECONNECT_GRACE = 0.3
+    main.roomhub.RECONNECT_GRACE = 0.3
     await a4.close()
     await _recv_type(b, ("player_left",))
     await asyncio.sleep(0.8)
@@ -734,8 +736,8 @@ def test_DM9c_two_player_websocket():
         path = os.path.join(d, "ws2p.jsonl")
         os.environ["DOMINO_RECORD_PATH_2P"] = path
         import main
-        main.BOT_DELAY = 0.0
-        main.ROOM_SEED = "testws2p"
+        main.domino_session.BOT_DELAY = 0.0
+        main.roomhub.ROOM_SEED = "testws2p"
         main.rooms.clear()
         main.waiting_rooms.clear()
         port = _free_port()
@@ -852,8 +854,8 @@ def test_DM10_custom_human_seats_and_takeover_unit():
 def _serve(main, coro_fn, seed):
     """Gerçek uvicorn sunucusu + test oturumu (T-DM5 düzeni)."""
     import uvicorn
-    main.BOT_DELAY = 0.0
-    main.ROOM_SEED = seed
+    main.domino_session.BOT_DELAY = 0.0
+    main.roomhub.ROOM_SEED = seed
     main.rooms.clear()
     main.waiting_rooms.clear()
     port = _free_port()
@@ -1047,7 +1049,7 @@ def test_DM12_takeover_leave_and_host_handover():
         os.environ["DOMINO_RECORD_PATH"] = path
         os.environ["DOMINO_BOT"] = "ismcts@10"
         import main
-        main.RECONNECT_GRACE = 30.0                # lobide 'leave' süre beklemeden boşaltmalı
+        main.roomhub.RECONNECT_GRACE = 30.0                # lobide 'leave' süre beklemeden boşaltmalı
 
         async def session(port):
             uri = f"ws://127.0.0.1:{port}/ws/"
@@ -1070,7 +1072,7 @@ def test_DM12_takeover_leave_and_host_handover():
             await j.send(json.dumps({"type": "leave"}))
             await asyncio.sleep(0.3)
             assert jh["code"] not in main.rooms                  # herkes çıktı: masa silindi
-            main.RECONNECT_GRACE = 0.4
+            main.roomhub.RECONNECT_GRACE = 0.4
 
             # oyun: A kurar, B partner; B kopar → süre dolunca bot oynar, A turu bitirir
             a = await websockets.connect(uri + "Ayla?create=4")
@@ -1098,7 +1100,7 @@ def test_DM12_takeover_leave_and_host_handover():
             st_a = await _recv_type(a, ("game_state",))
             assert st_a["bot_seats"] == [1, 3]
             # oyundan bilerek çıkan: yerine hemen bot (süre beklenmez)
-            main.RECONNECT_GRACE = 60.0
+            main.roomhub.RECONNECT_GRACE = 60.0
             await a.send(json.dumps({"type": "rematch"}))
             await _recv_type(b2, ("game_started",))
             await b2.send(json.dumps({"type": "leave"}))
@@ -1112,7 +1114,7 @@ def test_DM12_takeover_leave_and_host_handover():
         finally:
             os.environ.pop("DOMINO_RECORD_PATH", None)
             os.environ.pop("DOMINO_BOT", None)
-            main.RECONNECT_GRACE = 60.0
+            main.roomhub.RECONNECT_GRACE = 60.0
         recs = load_records(path)
         assert recs and recs[0].meta["bot_takeover"] == [2] and recs[0].meta["human_seats"] == [0, 2]
         assert all(replay(r).ok for r in recs)
@@ -1298,3 +1300,59 @@ def test_DM15_auto_room_level_matchmaking():
         recs = load_records(path)
         assert len(recs) == 1 and replay(recs[0]).ok
         assert recs[0].meta["bots"] == game.LEVELS["orta"]
+
+
+# ── T-DM16 dil bağımsız alanlar (Ü1) ─────────────────────────
+
+def test_DM16_language_neutral_fields():
+    """Arayüz metni kendi dilinde kurar: hatalarda `reason` kodu, tur başında `round_no`/`starter`, tur sonunda
+    `round_no`/`points`/`pot_add`/`waiting13`."""
+    import main
+
+    sent = []
+
+    class FakeWS:
+        async def send_text(self, s):
+            sent.append(json.loads(s))
+
+    old = main.domino_session.START_DELAY
+    main.domino_session.START_DELAY = 0
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["DOMINO_RECORD_PATH"] = os.path.join(d, "x.jsonl")
+            room = main.GameRoom("t16", seed="dm16")
+            room.human_slots = {0: FakeWS(), 1: FakeWS()}
+            room.human_names = {0: "A", 1: "B"}
+            asyncio.run(room.start_game())
+            st = next(m for m in sent if m["type"] == "game_started")
+            assert st["round_no"] == room.game.match.round_no and st["starter"] == room.game.round.starter
+            g = room.game
+            rng = random.Random(16)
+            while not g.round_over:
+                p = g.round.current_player
+                slot = 0 if p == 0 else 1
+                other = 1 - slot
+                sent.clear()
+                asyncio.run(room.handle_human_move(other, {"is_pass": True}))     # sıra onda değil
+                assert sent[-1]["type"] == "error" and sent[-1]["reason"] == "not_turn"
+                if p in HUMAN_SEATS:
+                    st = g.state_for(p, {})
+                    legal = [tuple(m["tile"]) for m in st["legal_moves"] if not m["is_pass"]]
+                    bad = next((t for t in g.round.hand(p) if tuple(t) not in legal), None)
+                    if bad is not None:
+                        sent.clear()
+                        asyncio.run(room.handle_human_move(slot, {"tile": list(bad), "to_left": False, "is_pass": False}))
+                        assert sent[-1]["reason"] == "illegal"
+                    g.human_move(p, human_choice(g, rng))
+                else:
+                    g.bot_step()
+            msg = g.round_over_message()
+            res = g.last_result
+            assert msg["round_no"] == g.match.round_no and msg["points"] == res.points
+            assert msg["pot_add"] == (res.pot_add if res.winner_team is None else 0)
+            w = res.winner_team
+            want13 = g.match.pending[w] if w is not None and g.match.pending[w] and not g.match.unlocked[w] else 0
+            assert msg["waiting13"] == want13
+    finally:
+        main.domino_session.START_DELAY = old
+        os.environ.pop("DOMINO_RECORD_PATH", None)
