@@ -241,28 +241,22 @@ async def expire_seat(room_id: str, slot: int, gone_at: float):
     room = rooms.get(room_id)
     if room is None or room.gone.get(slot) != gone_at:
         return                                     # döndü ya da oda zaten yok
-    if room.private:
-        room.gone.pop(slot, None)
-        if not room.game_started:                  # lobide dönmeyen: koltuk boşalır
-            room.free_slot(slot)
-            if not room.seat_of:
-                rooms.pop(room_id, None)
-            else:
-                await room.send_lobby()
-        elif not room.human_slots and not room.gone:
-            rooms.pop(room_id, None)               # masada kimse kalmadı
-        else:
-            await take_over(room, slot)            # jeton kalır: dönen koltuğunu geri alır
-        return
     room.gone.pop(slot, None)
-    room.tokens.pop(slot, None)
-    if not room.human_slots:
-        rooms.pop(room_id, None)
+    if room.private and not room.game_started:     # lobide dönmeyen: koltuk boşalır
+        room.free_slot(slot)
+        if not room.seat_of:
+            rooms.pop(room_id, None)
+        else:
+            await room.send_lobby()
+    elif not room.human_slots and not room.gone:
+        rooms.pop(room_id, None)                   # masada kimse kalmadı
         unwait(room_id)
+    else:
+        await take_over(room, slot)                # her odada (Ü2): jeton kalır, dönen koltuğunu geri alır
 
 
 async def take_over(room: Room, slot: int):
-    """Özel masada dönmeyen (ya da çıkan) oyuncunun koltuğunu bot oynar (F-02); yalnız o koltuğun gözlemiyle."""
+    """Dönmeyen (ya da çıkan) oyuncunun koltuğunu bot oynar (F-02; Ü2'den beri otomatik odada da); yalnız o koltuğun gözlemiyle."""
     seat = room.player_index(slot)
     async with room.lock:
         await room.bot_takes_seat(seat, {"type": "player_left", "slot": slot, "seat": seat, "bot": True,
@@ -301,7 +295,7 @@ async def serve(ws: WebSocket, player_name: str, token: Optional[str] = None, mo
             "code": room.room_id if room.private else None,
         }, ensure_ascii=False))
         seat_no = room.player_index(slot)
-        if room.private and room.game is not None and room.seat_taken_over(seat_no):
+        if room.game is not None and room.seat_taken_over(seat_no):
             async with room.lock:                  # koltuk yeniden insanın (bot devralmıştı)
                 room.release_seat(seat_no)
             for other in list(room.human_slots):
@@ -446,46 +440,37 @@ async def _drop(ws: WebSocket, room: Room, room_id: str, slot: int, player_name:
     if room.human_slots.get(slot) is not ws:
         return                                     # yerine yeni bağlantı geldi (yeniden bağlanma)
     room.human_slots.pop(slot, None)
-    if room.private:
-        if left and not room.game_started:         # lobiden çıktı: koltuk hemen boşalır
+    if room.private and not room.game_started:
+        if left:                                   # lobiden çıktı: koltuk hemen boşalır
             room.free_slot(slot)
             if not room.seat_of:
                 rooms.pop(room_id, None)
             else:
                 await room.send_lobby()
             return
+        room.gone[slot] = gone_at = time.monotonic()
+        await room.send_lobby()
+        asyncio.create_task(expire_seat(room_id, slot, gone_at))   # lobide dönmeyen: koltuk boşalır
+        return
+    if room.game_started:                          # oyunda (özel ya da otomatik oda, Ü2): bot devralır
         if left and not room.human_slots and not room.gone:
             rooms.pop(room_id, None)               # son insan masadan çıktı
+            unwait(room_id)
             return
         if left:                                   # oyundan çıktı: yerine hemen bot
             room.gone.pop(slot, None)
             await take_over(room, slot)
             return
-        gone_at = time.monotonic()
-        room.gone[slot] = gone_at
-        if room.game_started:
-            await room.broadcast({"type": "player_left", "slot": slot, "seat": room.player_index(slot),
-                                  "grace": RECONNECT_GRACE,
-                                  "message": f"{player_name} bağlantısı koptu, bekleniyor..."})
-        else:
-            await room.send_lobby()
-        asyncio.create_task(expire_seat(room_id, slot, gone_at))   # özel masa: lobide boşalır, oyunda bot devralır
+        room.gone[slot] = gone_at = time.monotonic()
+        await room.broadcast({"type": "player_left", "slot": slot, "seat": room.player_index(slot),
+                              "grace": RECONNECT_GRACE,
+                              "message": f"{player_name} bağlantısı koptu, bekleniyor..."})
+        asyncio.create_task(expire_seat(room_id, slot, gone_at))
         return
-    if not room.game_started:
-        # oyun başlamadan çıkan (bekleme odası): koltuk tutulmaz, eski davranış. Tutulsaydı sonraki gelen
-        # yarım odaya düşüp başlamayan oyunda beklerdi.
-        room.tokens.pop(slot, None)
-        room.human_names.pop(slot, None)
-        if not room.human_slots:
-            rooms.pop(room_id, None)
-            unwait(room_id)
-        return
-    gone_at = time.monotonic()
-    room.gone[slot] = gone_at
-    await room.broadcast({
-        "type":    "player_left",
-        "slot":    slot,
-        "grace":   RECONNECT_GRACE,
-        "message": f"{player_name} bağlantısı koptu, bekleniyor...",
-    })
-    asyncio.create_task(expire_seat(room_id, slot, gone_at))
+    # otomatik bekleme odasından çıkan: koltuk tutulmaz. Tutulsaydı sonraki gelen yarım odaya düşüp
+    # başlamayan oyunda beklerdi.
+    room.tokens.pop(slot, None)
+    room.human_names.pop(slot, None)
+    if not room.human_slots:
+        rooms.pop(room_id, None)
+        unwait(room_id)

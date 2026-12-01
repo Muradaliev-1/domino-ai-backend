@@ -523,7 +523,7 @@ def test_DM8_reconnect_with_token_keeps_seat():
             os.environ.pop("DOMINO_BOT", None)
             main.roomhub.RECONNECT_GRACE = 60.0
         recs = load_records(os.path.join(d, "rc.jsonl"))
-        assert len(recs) == 1 and replay(recs[0]).ok
+        assert len(recs) == 2 and all(replay(r).ok for r in recs)   # 2. tur: bir koltukta devralan bot (Ü2)
 
 
 async def _recv_type(ws, types, timeout=30):
@@ -620,15 +620,31 @@ async def _reconnect_session(port, main):
     assert jc["resumed"] is False and jc["room_id"] != ja["room_id"]
     await c.close()
 
-    # 6) süre dolunca jeton geçersiz: koltuk bırakılır, aynı jetonla dönen yeni odaya düşer
+    # 6) süre dolunca (Ü2) otomatik odada da yerine bot oynar; jeton kalır, aynı jetonla dönen koltuğunu geri alır
     main.roomhub.RECONNECT_GRACE = 0.3
     await a4.close()
     await _recv_type(b, ("player_left",))
-    await asyncio.sleep(0.8)
-    assert 0 not in main.rooms[ja["room_id"]].tokens
+    left = await _recv_type(b, ("player_left",))
+    assert left.get("bot") is True and left["seat"] == 0
+    room = main.rooms[ja["room_id"]]
+    assert 0 in room.tokens and room.seat_taken_over(0)
     a5 = await websockets.connect(uri + "A?token=" + ja["token"])
     j5 = json.loads(await a5.recv())
-    assert j5["resumed"] is False and j5["room_id"] != ja["room_id"]
+    assert j5["resumed"] is True and j5["room_id"] == ja["room_id"]
+    await _recv_type(a5, ("game_state",))
+    assert not room.seat_taken_over(0)
+    await _recv_type(b, ("player_back",))
+    # 7) bilerek çıkan: yerine hemen bot; kalan insan yeni turu botlarla sonuna kadar oynar
+    await a5.send(json.dumps({"type": "leave"}))
+    assert (await _recv_type(b, ("player_left",))).get("bot") is True
+    assert room.seat_taken_over(0)
+    await b.send(json.dumps({"type": "rematch"}))
+    over_b2 = await play(b)
+    assert over_b2["round_no"] == over_b["round_no"] + 1
+    # 8) son insan da bilerek çıkınca oda silinir
+    await b.send(json.dumps({"type": "leave"}))
+    await asyncio.sleep(0.3)
+    assert ja["room_id"] not in main.rooms
     await a5.close()
     await b.close()
 
