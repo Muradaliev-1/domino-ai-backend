@@ -22,7 +22,7 @@ import time
 from typing import List, Optional, Sequence
 
 from domino.agents import Agent, make_agent
-from domino.engine import (PASS, IllegalMove, Match, Match2, Move, Observation, Round, RoundResult,
+from domino.engine import (PASS, IllegalMove, Match, Match2, MatchN, Move, Observation, Round, RoundResult,
                            missing_from_events, norm, team_of)
 from domino.record import from_round
 
@@ -30,7 +30,7 @@ HUMAN_SEATS = (0, 2)
 BOT_SEATS = (1, 3)
 DEFAULT_BOT = "ismcts-rand@200"
 DEFAULT_BOT_2P = "greedy"           # arama ajanları 4 kişilik; 2 kişide gücü ölçülmedi
-SEATS = {4: ((0, 2), (1, 3)), 2: ((0,), (1,))}   # oyuncu sayısı → (insan, bot) koltukları
+SEATS = {4: ((0, 2), (1, 3)), 3: ((0,), (1, 2)), 2: ((0,), (1,))}   # oyuncu sayısı → (insan, bot) koltukları
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 # Zorluk seviyeleri (A-12): yalnız 4 kişilik masada. 2 kişide bot hep `greedy`: DMC ağı ve arama 4 kişilik
 # gözlemle eğitildi/ölçüldü. Eğitilmiş ağ tezin Faz 5 ajanı E-04r_l1 (tez results/models, f82f9c9).
@@ -71,8 +71,13 @@ def record_path_2p() -> str:
     return os.environ.get("DOMINO_RECORD_PATH_2P", os.path.join(BACKEND_DIR, "records", "demo2p.jsonl"))
 
 
+def record_path_np() -> str:
+    return os.environ.get("DOMINO_RECORD_PATH_NP", os.path.join(BACKEND_DIR, "records", "demonp.jsonl"))
+
+
 def record_2p(r, meta: dict) -> dict:
-    """2 kişilik tur kaydı: başlangıç elleri + bazar sırası + olaylar (çekiş dahil) → Round2 ile yeniden oynatılabilir."""
+    """2 kişilik (ve takımsız, F-08) tur kaydı: başlangıç elleri + bazar sırası + olaylar (çekiş dahil) → Round2 /
+    RoundN ile yeniden oynatılabilir. Takımsızda mode "np", oyuncu sayısı ve çekiş modu da yazılır."""
     ev = []
     for e in r.events:
         if e.kind == "play":
@@ -80,7 +85,9 @@ def record_2p(r, meta: dict) -> dict:
         else:
             ev.append({"player": e.player, e.kind: True})
     res = r.result
-    return {"mode": "2p", "initial_hands": [[list(t) for t in h] for h in r.initial_hands],
+    mode = {"mode": "2p"} if len(r.initial_hands) == 2 else {"mode": "np", "players": len(r.initial_hands),
+                                                               "draw": r.draw_batch}
+    return {**mode, "initial_hands": [[list(t) for t in h] for h in r.initial_hands],
             "initial_boneyard": [list(t) for t in r.initial_boneyard], "starter": r.starter,
             "forced_opening": list(r.forced_opening) if r.forced_opening else None, "events": ev,
             "result": {"reason": res.reason, "winner_team": res.winner_team, "points": res.points,
@@ -123,10 +130,15 @@ class DemoGame:
 
     def __init__(self, seed: Optional[str] = None, bot: Optional[str] = None,
                  record_to: Optional[str] = None, room_id: str = "", team_full_info: bool = False,
-                 players: int = 4, human_seats: Optional[Sequence[int]] = None):
+                 players: int = 4, human_seats: Optional[Sequence[int]] = None, teams: bool = True, draw: int = 2):
         if players not in SEATS:
-            raise ValueError("oyuncu sayısı 2 ya da 4")
+            raise ValueError("oyuncu sayısı 2, 3 ya da 4")
+        if draw not in (1, 2):
+            raise ValueError("çekiş 1 ya da 2")
         self.players = players
+        # takımsız 101 (F-08): 3 kişi (bazarlı) ya da 4 kişi herkes kendine; çekiş masa ayarı (tek-tek / cüt-cüt)
+        self.ffa = players == 3 or (players == 4 and not teams)
+        self.draw = draw if players == 3 else 2
         self.human_seats, self.bot_seats = SEATS[players]
         if human_seats is not None:                      # özel masa (F-02): insanlar herhangi bir koltukta
             if not set(human_seats) <= set(range(players)):
@@ -142,8 +154,11 @@ class DemoGame:
         self.base_seed = seed if seed is not None else secrets.token_hex(8)
         self.match_no = 1
         self.seed = f"{self.base_seed}:m1"
-        self.bot = bot or (bot_name() if players == 4 else DEFAULT_BOT_2P)
-        self.record_to = record_to if record_to is not None else (record_path() if players == 4 else record_path_2p())
+        # arama ajanları ve eğitilmiş ağ 4 kişilik takımlı gözlem varsayar: diğer modlarda `greedy` (gücü ölçülmedi)
+        self.bot = bot or (bot_name() if players == 4 and not self.ffa else DEFAULT_BOT_2P)
+        if record_to is None:
+            record_to = record_path_np() if self.ffa else record_path() if players == 4 else record_path_2p()
+        self.record_to = record_to
         self.room_id = room_id
         # True: iki insan koltuğunu (P0, P2) aynı kişi oynuyor, takım iki eli de biliyor (kurala aykırı güçlü rakip).
         # Kayda yazılır ki bu turlar normal insan oyunu sanılmasın (D-27)
@@ -161,6 +176,8 @@ class DemoGame:
         self.last_result: Optional[RoundResult] = None
 
     def _new_match(self):
+        if self.ffa:
+            return MatchN(self.seed, self.players, self.draw)
         return Match2(self.seed) if self.players == 2 else Match(self.seed)
 
     # -- tur
@@ -254,7 +271,8 @@ class DemoGame:
         n = len(self.round.events)
         bone = list(getattr(self.round, "boneyard", ()))
         self.round.apply(mv)
-        self.draws = [(e.player, 2) for e in self.round.events[n + 1:] if e.kind == "draw"]
+        k = getattr(self.round, "draw_batch", 2)       # çekiş başına taş: 2 kişide 2, takımsızda masa ayarı
+        self.draws = [(e.player, k) for e in self.round.events[n + 1:] if e.kind == "draw"]
         if self.draws and self.draws[0][0] not in self.bot_controlled() and not self.round.is_over:
             # insanın zorunlu çekişi: taşlar bazar sırasıyla bekler, oyuncu tek tek çeker (yayın draw_one ile)
             self.pending[self.draws[0][0]] = bone[:len(bone) - len(self.round.boneyard)]
@@ -269,9 +287,9 @@ class DemoGame:
                 "bots": self.bot, "match_before": self.match_before, "domino_version": domino_version(),
                 "room": self.room_id, "team_full_info": self.team_full_info,
                 "bot_takeover": sorted(self.round_takeover), "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        if self.players == 2:
+        if self.players == 2 or self.ffa:
             meta["redeals"] = self.match.last_redeals
-        rec = from_round(r, "demo", meta).to_json() if self.players == 4 else record_2p(r, meta)
+        rec = from_round(r, "demo", meta).to_json() if self.players == 4 and not self.ffa else record_2p(r, meta)
         self.records.append(rec)
         if self.record_to:
             d = os.path.dirname(self.record_to)
@@ -294,13 +312,16 @@ class DemoGame:
         for p, v in self.pending.items():
             sizes[p] -= len(v)
         n = self.players
-        if n == 4:
+        bazar = n == 2 or n == 3                         # 4 kişide (takımlı ya da takımsız) bazar yok
+        if not bazar:
             missing = missing_from_events(r.events) if r is not None else [set() for _ in range(4)]
         else:                                            # R-28: çekişle bilgi kalıcı değil, gösterilmez
             missing = [set() for _ in range(n)]
         return {
             "num_players": n,
-            "boneyard_size": len(r.boneyard) + waiting if n == 2 and r is not None else 0,
+            "teams": not self.ffa,                       # takımsız (F-08): her koltuk kendi tarafı
+            "draw": self.draw,
+            "boneyard_size": len(r.boneyard) + waiting if bazar and r is not None else 0,
             "must_draw": self.must_draw(player),
             "type": "game_state",
             "board": [list(t) for t in r.board] if r else [],
@@ -326,14 +347,18 @@ class DemoGame:
         """Tur sonu mesajı. team_a/b_score: kurala göre sayılan el toplamları (düşük olan kazandı;
         bitirmede bitiren takımın sayılan toplamı 0, R-09). Frontend emojisi bu karşılaştırmaya bakar."""
         r, res, m = self.round, self.last_result, self.match
-        if res.reason == "out":
+        if self.ffa:                                     # takımsız: oyuncu başına sayılan el (bitirende 0)
+            counted = list(res.team_totals)
+        elif res.reason == "out":
             counted = [0, 0]
             counted[1 - res.winner_team] = res.points
         else:
             counted = list(res.team_totals)
         team = {0: "Takım A (Siz)", 1: "Takım B (Bot)"} if self.players == 4 else {0: "Sen", 1: "Bot"}
+        if self.ffa:
+            team = {i: f"P{i + 1}" for i in range(self.players)}
         if self.team_labels is not None:                 # özel masa: tarafsız ya da adlarla (F-02)
-            team = {0: self.team_labels[0], 1: self.team_labels[1]}
+            team = dict(enumerate(self.team_labels[:len(m.score)]))
         if res.winner_team is None:
             line1 = f"Tur {m.round_no}: kapandı, eşitlik (+{res.pot_add} havuza)"
         else:
@@ -341,16 +366,22 @@ class DemoGame:
             line1 = f"Tur {m.round_no}: {team[res.winner_team]} kazandı, {how}, {res.points} puan"
             if m.pending[res.winner_team] and not m.unlocked[res.winner_team]:
                 line1 += f" (13 altı, bekliyor: {m.pending[res.winner_team]})"
-        sa, sb = ("A", "B") if self.players == 4 else ("Sen", "Bot")
-        if self.team_labels is not None:
-            sa, sb = self.team_labels[2], self.team_labels[3]
-        line2 = f"Maç: {sa} {m.score[0]} - {sb} {m.score[1]} (hedef {m.cfg.target})"
+        if self.ffa:
+            short = [team[i] for i in range(self.players)]
+        else:
+            short = ["A", "B"] if self.players == 4 else ["Sen", "Bot"]
+            if self.team_labels is not None:
+                short = list(self.team_labels[2:4])
+        board = " - ".join(f"{short[i]} {s}" for i, s in enumerate(m.score))
+        line2 = f"Maç: {board} (hedef {m.cfg.target})"
         if m.winner is not None:
-            line2 = f"MAÇ BİTTİ: {team[m.winner]} kazandı! {sa} {m.score[0]} - {sb} {m.score[1]}"
+            line2 = f"MAÇ BİTTİ: {team[m.winner]} kazandı! {board}"
         return {
             "type": "game_over",
             "team_a_score": counted[0],
             "team_b_score": counted[1],
+            "counted": counted,                          # taraf başına sayılan el toplamı (takımsızda oyuncu başına)
+            "teams": not self.ffa,
             "winner": line1 + "\n" + line2,
             "hands": [[list(t) for t in r.hand(i)] for i in range(self.players)],
             "num_players": self.players,

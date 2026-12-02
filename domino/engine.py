@@ -514,3 +514,197 @@ class Match2(Match):
             return Round2(hands, bone, op[0], forced_opening=op[1])
         hands, bone = deal_hands2(self.seed, self.round_no)
         return Round2(hands, bone, self._next_starter)   # R-26
+
+
+# ── Takımsız 101: 3 kişilik ve 4 kişilik herkes kendine (F-08, uygulama 04 - Oyun Kuralları) ─────────
+# 4 ve 2 kişilik sınıflara dokunulmaz. Takım yok: her oyuncu kendi tarafı (winner_team = oyuncu, team_totals = el
+# toplamları, oyuncu sırasıyla). Kurallar 4 kişilikle aynı (R-04..R-19), farklar:
+# - Dağıtım: kişi başı 7 taş, kalan bazar (3 kişide 7, 4 kişide 0).
+# - Bazar çekişi masa ayarı (draw): tek-tek (1, son 1 taş çekilmez) ya da cüt-cüt (2'şer, son 2 taş çekilmez);
+#   2 kişilik gibi zorunlu ve seçimsiz, motor kendiliğinden yapar. Bazardakiler puana girmez.
+# - Bitirme: bitirene bütün rakiplerin el toplamı. Kapanma: herkes art arda pas; en düşük el kazanır, ötekilerin
+#   toplamını alır; en düşük el eşitse bütün ellerin toplamı herkesin bekleyenine (R-11 gibi), sonraki turu kazanan alır.
+# - Maç: 101'e ilk ulaşan oyuncu. 13 eşiği, bekleyen, R-19 yeniden başlama 101 gibi; açılış çift merdiveni (R-25).
+
+DRAW_MODES = (1, 2)        # tek-tek, cüt-cüt
+
+
+class RoundN(Round2):
+    """Takımsız tur: n = 3 ya da 4 oyuncu, kapalı bazar (boş olabilir), çekiş `draw` taşla, son `draw` taş çekilmez."""
+
+    def __init__(self, hands: Sequence[Sequence[Tile]], boneyard: Sequence[Tile], starter: int,
+                 forced_opening: Optional[Tile] = None, draw: int = 2):
+        n = len(hands)
+        if n not in (3, 4):
+            raise ValueError("3 ya da 4 el gerekli")
+        if draw not in DRAW_MODES:
+            raise ValueError("çekiş 1 ya da 2")
+        if starter not in range(n):
+            raise ValueError("geçersiz başlayan")
+        self._hands: List[set] = [set(norm(t) for t in h) for h in hands]
+        bone = [norm(t) for t in boneyard]
+        seen: set = set()
+        for h, orig in zip(self._hands, hands):
+            if len(h) != len(list(orig)):
+                raise ValueError("elde tekrar eden taş")
+            if seen & h:
+                raise ValueError("aynı taş iki elde")
+            seen |= h
+        if len(set(bone)) != len(bone) or seen & set(bone):
+            raise ValueError("bazarda tekrar eden taş")
+        seen |= set(bone)
+        if not all(t in ALL_TILES for t in seen):
+            raise ValueError("geçersiz taş")
+        if forced_opening is not None and norm(forced_opening) not in self._hands[starter]:
+            raise ValueError("başlayan oyuncuda zorunlu açılış taşı yok")
+        self.n = n
+        self.draw_batch = draw
+        self.initial_hands = tuple(tuple(sorted(h)) for h in self._hands)
+        self.initial_boneyard: Tuple[Tile, ...] = tuple(bone)
+        self.boneyard: List[Tile] = list(bone)
+        self.forced_opening = norm(forced_opening) if forced_opening else None
+        self.starter = starter
+        self.board: List[Tile] = []
+        self.current_player = starter
+        self.consecutive_passes = 0
+        self.events: List[Event] = []
+        self.last_tile_player: Optional[int] = None
+        self.result: Optional[RoundResult] = None
+
+    def apply(self, move: Move) -> None:
+        legal = self.legal_moves()
+        if move not in legal:
+            mirror = (bool(self.board) and not move.is_pass and move.side == "R"
+                      and self.left_end == self.right_end and Move(move.tile, "L") in legal)
+            if not mirror:
+                raise IllegalMove(f"yasadışı hamle: {move}")
+        p = self.current_player
+        lv, rv = self.left_end, self.right_end
+        if move.is_pass:
+            self.events.append(Event(p, "pass", None, None, lv, rv))
+            self.consecutive_passes += 1
+        else:
+            a, b = move.tile
+            self._hands[p].remove(move.tile)
+            if not self.board:
+                self.board.append((a, b))
+            elif move.side == "L":
+                self.board.insert(0, (a, b) if b == lv else (b, a))
+            else:
+                self.board.append((a, b) if a == rv else (b, a))
+            self.consecutive_passes = 0
+            self.last_tile_player = p
+            self.events.append(Event(p, "play", move.tile, move.side, lv, rv))
+
+        if not move.is_pass and not self._hands[p]:
+            self._finish("out", finisher=p)
+        elif self.consecutive_passes >= self.n:          # herkes art arda pas (R-10, R-23 gibi)
+            self._finish("blocked", finisher=None)
+        else:
+            self.current_player = (p + 1) % self.n
+            self._draw_until_playable()
+
+    def _draw_until_playable(self) -> None:
+        """Oynanabilir taşı olmayan `draw`'ar çeker; bazarda `draw` taş kalınca durur (son taş(lar) çekilmez)."""
+        q = self.current_player
+        lv, rv = self.left_end, self.right_end
+        hand = self._hands[q]
+        k = self.draw_batch
+        while len(self.boneyard) - k >= k and not any(lv in t or rv in t for t in hand):
+            for _ in range(k):
+                hand.add(self.boneyard.pop(0))
+            self.events.append(Event(q, "draw", None, None, lv, rv))
+
+    def team_totals(self) -> Tuple[int, ...]:
+        return tuple(hand_value(h) for h in self._hands)  # bazar sayılmaz
+
+    def _finish(self, reason: str, finisher: Optional[int]) -> None:
+        v = self.team_totals()
+        total = sum(v)
+        if reason == "out":
+            res = RoundResult("out", finisher, total - v[finisher], 0, v, self.last_tile_player, finisher)
+        else:
+            low = min(v)
+            best = [i for i, x in enumerate(v) if x == low]
+            if len(best) == 1:
+                res = RoundResult("blocked", best[0], total - low, 0, v, self.last_tile_player, None)
+            else:                                        # en düşük el eşit: bütün eller havuza (R-11 gibi)
+                res = RoundResult("blocked", None, 0, total, v, self.last_tile_player, None)
+        self.result = res
+
+    def clone(self) -> "RoundN":
+        r = RoundN.__new__(RoundN)
+        r.__dict__.update(self.__dict__)
+        r._hands = [set(h) for h in self._hands]
+        r.board = list(self.board)
+        r.events = list(self.events)
+        r.boneyard = list(self.boneyard)
+        return r
+
+
+def deal_hands_n(match_seed, round_no: int, n: int, attempt: int = 0) -> Tuple[List[List[Tile]], List[Tile]]:
+    """Takımsız dağıtım: kişi başı 7, kalan bazar. (tohum, tur no, oyuncu sayısı, deneme) ile deterministik."""
+    rng = random.Random(f"NP{n}:{match_seed}:{round_no}:{attempt}")
+    tiles = list(ALL_TILES)
+    rng.shuffle(tiles)
+    return [sorted(tiles[i * 7:(i + 1) * 7]) for i in range(n)], tiles[n * 7:]
+
+
+class MatchN(Match):
+    """Takımsız maç: puan yazma Match gibi (13 eşiği, bekleyen, eşitlik havuzu, R-19), taraf = oyuncu.
+    Açılış kuralı geçerliyken çift merdiveni (R-25), çift yoksa yeniden dağıtım."""
+
+    def __init__(self, seed=0, players: int = 3, draw: int = 2, config: Optional[MatchConfig] = None):
+        if players not in (3, 4):
+            raise ValueError("takımsız maç 3 ya da 4 oyuncu")
+        if draw not in DRAW_MODES:
+            raise ValueError("çekiş 1 ya da 2")
+        super().__init__(seed, config)
+        self.players = players
+        self.draw = draw
+        self.score = [0] * players
+        self.pending = [0] * players
+        self.unlocked = [False] * players
+        self.last_redeals = 0
+
+    def new_round(self) -> RoundN:
+        self.round_no += 1
+        self.last_redeals = 0
+        if self._use_opening_rule:
+            attempt = 0
+            while True:
+                hands, bone = deal_hands_n(self.seed, self.round_no, self.players, attempt)
+                op = opening_2p(hands)
+                if op is not None:
+                    break
+                attempt += 1
+            self.last_redeals = attempt
+            return RoundN(hands, bone, op[0], forced_opening=op[1], draw=self.draw)
+        hands, bone = deal_hands_n(self.seed, self.round_no, self.players)
+        return RoundN(hands, bone, self._next_starter, draw=self.draw)
+
+    def apply_result(self, res: RoundResult) -> None:
+        cfg = self.cfg
+        if res.winner_team is None:                      # eşitlik: havuz herkesin bekleyenine (R-11 gibi)
+            for i in range(self.players):
+                self.pending[i] += res.pot_add
+            self._use_opening_rule = False
+            self._next_starter = res.last_tile_player
+            return
+        w = res.winner_team
+        for i in range(self.players):
+            if i != w:
+                self.pending[i] = 0                      # R-17: kaybedenlerin bekleyeni yok olur
+        if self.unlocked[w]:
+            self.score[w] += self.pending[w] + res.points
+            self.pending[w] = 0
+        elif res.points >= cfg.threshold:                # R-16
+            self.score[w] += self.pending[w] + res.points
+            self.pending[w] = 0
+            self.unlocked[w] = True
+        else:
+            self.pending[w] += res.points
+        if self.score[w] >= cfg.target:
+            self.winner = w
+        self._use_opening_rule = not any(self.unlocked)   # R-19
+        self._next_starter = res.last_tile_player         # R-14

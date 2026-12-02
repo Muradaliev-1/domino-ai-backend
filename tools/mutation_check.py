@@ -13,7 +13,7 @@ MUTANTS = [
     ("aynı ad karşılaştırması büyük/küçük harfe duyarlı", "domino_session.py",
      'str(names.get(s, "")).strip().casefold()', 'str(names.get(s, ""))'),
     ("oda team_full_info bayrağını oyuna vermiyor", "domino_session.py",
-     "        self.game.team_full_info = self.players == 4 and same_player(self.seat_names())\n", ""),
+     "        self.game.team_full_info = self.players == 4 and self.teams and same_player(self.seat_names())\n", ""),
     ("el sızıntısı: insana sonraki oyuncunun eli", "game.py",
      '"your_hand": [list(t) for t in self.visible_hand(player)]', '"your_hand": [list(t) for t in self.visible_hand((player + 1) % 4)]'),
     ("maç sonucu uygulanmıyor", "game.py", "        self.match.apply_result(res)\n", "        pass\n"),
@@ -57,10 +57,10 @@ MUTANTS = [
      "    if room.game_started:                          # oyunda", "    if True:                          # oyunda"),
     ("motor kurala aykırı (R-12 yok)", "domino/engine.py",
      "        return ZERO_ZERO_SINGLE_VALUE\n", "        return 0\n"),
-    ("2p: bot arama ajanı (4 kişilik varsayımlı)", "game.py", "if players == 4 else DEFAULT_BOT_2P)", "if True else DEFAULT_BOT_2P)"),
+    ("2p: bot arama ajanı (4 kişilik varsayımlı)", "game.py", "if players == 4 and not self.ffa else DEFAULT_BOT_2P)", "if True else DEFAULT_BOT_2P)"),
     ("2p: çekiş yayını bir olay kaymış", "game.py", "self.round.events[n + 1:]", "self.round.events[n + 2:]"),
     ("2p: gözlemde bazar sayısı 0", "game.py",
-     '"boneyard_size": len(r.boneyard) + waiting if n == 2 and r is not None else 0,', '"boneyard_size": 0,'),
+     '"boneyard_size": len(r.boneyard) + waiting if bazar and r is not None else 0,', '"boneyard_size": 0,'),
     ("2p: pas yokluğu kalıcı gösteriliyor (R-28)", "game.py",
      "            missing = [set() for _ in range(n)]", "            missing = missing_from_events(r.events)[:n]"),
     ("2p: oda ikinci insanı bekliyor", "roomhub.py", "(2 if self.players == 4 else 1)", "2"),
@@ -108,7 +108,7 @@ MUTANTS = [
     ("çekiş: devralınca bekleyen kalıyor", "game.py", "left = self.pending.pop(seat, [])", "left = []"),
     ("çekiş: bazar sırası bozuk", "game.py", "        t = q.pop(0)\n", "        t = q.pop()\n"),
     ("çekiş: bazar sayısı bekleyenleri saymıyor", "game.py",
-     "len(r.boneyard) + waiting if n == 2", "len(r.boneyard) if n == 2"),
+     "len(r.boneyard) + waiting if bazar", "len(r.boneyard) if bazar"),
     ("çekiş: dokunuş yayınlanmıyor", "domino_session.py", "        await self.broadcast({\"type\": \"drew\", \"player\": p, \"count\": 1,",
      "        await self.send_to(-1, {\"type\": \"drew\", \"player\": p, \"count\": 1,"),
     ("2p: oyun 4 kişilik açılıyor", "roomhub.py", "room = GameRoom(room_id, seed=ROOM_SEED, players=2)", "room = GameRoom(room_id, seed=ROOM_SEED)"),
@@ -130,6 +130,37 @@ MUTANTS = [
     ("Ü1: tur sonu puanı yok", "game.py", '            "points": res.points,\n', ""),
     ("Ü2: otomatik odada dönen koltuğunu bottan geri almıyor", "roomhub.py",
      "        if room.game is not None and room.seat_taken_over", "        if room.private and room.game is not None and room.seat_taken_over"),
+    # F-08 uygulama katmanı: takımsız masa, çekiş ayarı
+    ('F-08: takımsız masa takımlı maçla oynanıyor', 'game.py', '        if self.ffa:\n            return MatchN(', '        if False:\n            return MatchN('),
+    ('F-08: 4 kişide teams=0 yok sayılıyor', 'game.py', '        self.ffa = players == 3 or (players == 4 and not teams)\n', '        self.ffa = players == 3\n'),
+    ('F-08: çekiş ayarı oyuna verilmiyor', 'game.py', '        self.draw = draw if players == 3 else 2\n', '        self.draw = 2\n'),
+    ('F-08: çekiş yayınında taş sayısı hep 2', 'game.py', '        k = getattr(self.round, "draw_batch", 2)', '        k = 2'),
+    ('F-08: 3 kişide bazar sayısı gösterilmiyor', 'game.py', '        bazar = n == 2 or n == 3 ', '        bazar = n == 2 '),
+    ('F-08: tur sonunda sayılan eller iki taraflı', 'game.py', '        if self.ffa:                                     # takımsız: oyuncu başına', '        if False:                                     # takımsız: oyuncu başına'),
+    ('F-08: takımsız kayıt 4 kişilik biçimde', 'game.py', 'if self.players == 4 and not self.ffa else record_2p(r, meta)', 'if self.players == 4 else record_2p(r, meta)'),
+    ('F-08: masada takımsız seçeneği okunmuyor', 'domino_session.py', '        self.teams = players != 3 and str(teams).lower() not in', '        self.teams = players != 3 and str(None).lower() not in'),
+    ('F-08: masada çekiş seçeneği okunmuyor', 'domino_session.py', '        self.draw = 1 if players == 3 and str(draw) == "1" else 2', '        self.draw = 2'),
+    ('F-08: takımsızda seviye (4 kişilik ajan) uygulanıyor', 'domino_session.py', '        self.level = level if players == 4 and self.teams and level in LEVELS else None', '        self.level = level if players == 4 and level in LEVELS else None'),
+    ('F-08: oyuna takımsız/çekiş verilmiyor', 'domino_session.py', '                                 teams=self.teams, draw=self.draw)', '                                 )'),
+    ('F-08: 3 kişilik masa kurulamıyor', 'roomhub.py', '    if create in ("2", "3", "4") or code is not None:', '    if create in ("2", "4") or code is not None:'),
+    ('F-08: uç seçenekleri sunucuya geçmiyor', 'main.py', 'opts={"level": level, "teams": teams, "draw": draw})', 'opts={"level": level})'),
+    # F-08 takımsız 101 (3 kişi bazarlı, 4 kişi herkes kendine): motor mutantları yalnız nplayer testleriyle
+    ('F-08: kapanma n yerine 2 pasla', 'domino/engine.py', '        elif self.consecutive_passes >= self.n:', '        elif self.consecutive_passes >= 2:', "nplayer"),
+    ('F-08: sıra hep 4 oyuncuya göre', 'domino/engine.py', '            self.current_player = (p + 1) % self.n', '            self.current_player = (p + 1) % 4', "nplayer"),
+    ('F-08: son taş(lar) da çekiliyor', 'domino/engine.py', '        while len(self.boneyard) - k >= k and', '        while len(self.boneyard) >= k and', "nplayer"),
+    ("F-08: çekiş hep 2'şer (masa ayarı yok)", 'domino/engine.py', '        k = self.draw_batch\n', '        k = 2\n', "nplayer"),
+    ('F-08: oynanabilir taşı varken çekiyor', 'domino/engine.py', 'not any(lv in t or rv in t for t in hand):\n            for _ in range(k):', 'True:\n            for _ in range(k):', "nplayer"),
+    ('F-08: bitirene yalnız bir rakibin eli', 'domino/engine.py', 'total - v[finisher], 0, v,', 'v[(finisher + 1) % self.n], 0, v,', "nplayer"),
+    ('F-08: kapanmada en yüksek el kazanıyor', 'domino/engine.py', '            low = min(v)\n', '            low = max(v)\n', "nplayer"),
+    ('F-08: en düşük eşitken ilki kazanıyor', 'domino/engine.py', '            if len(best) == 1:\n', '            if True:\n', "nplayer"),
+    ('F-08: eşitlik havuzu yalnız eşitlerin elleri', 'domino/engine.py', 'RoundResult("blocked", None, 0, total, v,', 'RoundResult("blocked", None, 0, low * len(best), v,', "nplayer"),
+    ('F-08: bazar puana giriyor', 'domino/engine.py', '        total = sum(v)\n', '        total = sum(v) + sum(a + b for a, b in self.boneyard)\n', "nplayer"),
+    ('F-08: kaybedenlerin bekleyeni silinmiyor', 'domino/engine.py', '                self.pending[i] = 0                      # R-17', '                pass                      # R-17', "nplayer"),
+    ('F-08: havuz yalnız ilk oyuncuya', 'domino/engine.py', '                self.pending[i] += res.pot_add\n', '                self.pending[0] += res.pot_add\n', "nplayer"),
+    ('F-08: takımsızda 13 eşiği yok', 'domino/engine.py', '        elif res.points >= cfg.threshold:                # R-16\n', '        elif True:                # R-16\n', "nplayer"),
+    ('F-08: açılış merdiveni zorunlu değil', 'domino/engine.py', '            return RoundN(hands, bone, op[0], forced_opening=op[1], draw=self.draw)', '            return RoundN(hands, bone, op[0], draw=self.draw)', "nplayer"),
+    ('F-08: eşitlikten sonra açılış kuralı kalıyor', 'domino/engine.py', '            self._use_opening_rule = False\n            self._next_starter = res.last_tile_player\n            return\n        w = res.winner_team\n', '            self._next_starter = res.last_tile_player\n            return\n        w = res.winner_team\n', "nplayer"),
+    ('F-08: dağıtımda bazar eksik', 'domino/engine.py', 'for i in range(n)], tiles[n * 7:]', 'for i in range(n)], tiles[n * 7 + 1:]', "nplayer"),
 ]
 
 
@@ -159,7 +190,7 @@ def main():
             return 2
         print("temel koşu geçti")
         caught = 0
-        for i, (name, rel, old, new) in enumerate(MUTANTS):
+        for i, (name, rel, old, new, *group) in enumerate(MUTANTS):
             d = os.path.join(tmp, f"m{i}")
             os.makedirs(d)
             copy_tree(d)
@@ -169,7 +200,8 @@ def main():
                 print(f"  ??  {name}: kalıp {src.count(old)} kez bulundu (1 olmalı)")
                 continue
             open(path, "w", encoding="utf-8").write(src.replace(old, new))
-            ok, out = run_tests(d, None if rel.startswith("domino/") else "demo")
+            # 5. öğe test grubu (ör. "nplayer"); yoksa uygulama mutantı demo, motor mutantı tam koşu
+            ok, out = run_tests(d, group[0] if group else None if rel.startswith("domino/") else "demo")
             failed = [l.split()[-1] for l in out.splitlines() if l.strip().startswith("FAIL")]
             if ok:
                 print(f"  HAYATTA  {name}")

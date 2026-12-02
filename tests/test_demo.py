@@ -1372,3 +1372,153 @@ def test_DM16_language_neutral_fields():
     finally:
         main.domino_session.START_DELAY = old
         os.environ.pop("DOMINO_RECORD_PATH", None)
+
+
+# ── T-DM17: takımsız 101 (F-08): 3 kişi bazarlı, 4 kişi herkes kendine ──────────
+# T-DM17  DemoGame: 3 kişi (tek-tek ve cüt-cüt) ve 4 kişi takımsız tam maç; insan elle çeker, bot `greedy`;
+#         kayıt "np" biçiminde RoundN ile yeniden oynatılır, bağımsız MatchN ile skor aynı; durum yalnız kendi eli,
+#         bazar sayısı (3 kişide), teams/draw alanları; tur sonu oyuncu başına sayılan eller.
+# T-DM17b WebSocket: create=3&draw=1 ve create=4&teams=0 masaları; lobide seçenekler; seviye takımsızda yok;
+#         kurucu başlatır, botlar boş koltukları oynar, tur sonuna kadar oynanır.
+
+from domino.engine import MatchN, RoundN  # noqa: E402
+
+
+def replay_np(rec: dict) -> RoundN:
+    """Takımsız kaydı RoundN'de yeniden oynat: çekişler motorda kendiliğinden, kayıttakiyle aynı olmalı."""
+    assert rec["mode"] == "np"
+    r = RoundN([[tuple(t) for t in h] for h in rec["initial_hands"]], [tuple(t) for t in rec["initial_boneyard"]],
+               rec["starter"], tuple(rec["forced_opening"]) if rec["forced_opening"] else None, draw=rec["draw"])
+    for e in [e for e in rec["events"] if not e.get("draw")]:
+        r.apply(PASS if e.get("pass") else Move(norm(tuple(e["tile"])), e["side"] if r.board else "R"))
+    got = [({"player": e.player, "tile": list(e.tile), "side": e.side} if e.kind == "play"
+            else {"player": e.player, e.kind: True}) for e in r.events]
+    assert got == rec["events"], "olay dizisi (çekişler dahil) kayıtla aynı değil"
+    assert r.result.points == rec["result"]["points"] and r.result.winner_team == rec["result"]["winner_team"]
+    return r
+
+
+def _load_json_lines(path):
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def test_DM17_free_for_all_matches_replay():
+    with tempfile.TemporaryDirectory() as d:
+        for players, teams, draw in ((3, True, 1), (3, True, 2), (4, False, 2)):
+            path = os.path.join(d, f"np{players}{draw}.jsonl")
+            rng = random.Random(players * 10 + draw)
+            g = DemoGame(seed=f"ffa{players}{draw}", record_to=path, players=players, teams=teams, draw=draw,
+                         human_seats=[0])
+            assert g.ffa and g.bot == game.DEFAULT_BOT_2P and g.bot_seats == tuple(range(1, players))
+            assert isinstance(g.match, MatchN) and g.match.draw == (draw if players == 3 else 2)
+            drew_by_hand = 0
+            while True:
+                g.start_round()
+                while not g.round_over:
+                    p = g.round.current_player
+                    if p in g.bot_seats:
+                        g.bot_step()
+                    else:
+                        st = g.state_for(0, {})
+                        assert st["teams"] is False and len(st["hand_sizes"]) == players
+                        assert st["boneyard_size"] == (len(g.round.boneyard) + sum(map(len, g.pending.values()))
+                                                       if players == 3 else 0)
+                        assert sorted(map(tuple, st["your_hand"])) == sorted(g.visible_hand(0))
+                        drew_by_hand += len(g.pending.get(0, ()))
+                        g.human_move(0, human_choice(g, rng))
+                    for _, k in g.draws:
+                        assert k == g.draw
+                msg = g.round_over_message()
+                res = g.last_result
+                assert msg["teams"] is False and msg["counted"] == list(res.team_totals) and len(msg["counted"]) == players
+                assert len(msg["hands"]) == players and msg["points"] == res.points
+                if g.match.winner is not None or g.match.round_no >= 60:
+                    break
+            assert g.match.winner is not None and "MAÇ BİTTİ" in msg["winner"]
+            recs = _load_json_lines(path)
+            assert len(recs) == g.match.round_no
+            ref = MatchN(g.seed, players, g.draw)                      # bağımsız referans maç
+            for rec in recs:
+                assert rec["mode"] == "np" and rec["players"] == players and rec["meta"]["human_seats"] == [0]
+                r = replay_np(rec)
+                ref.new_round()
+                ref.apply_result(r.result)
+            assert ref.score == g.match.score and ref.winner == g.match.winner
+            if players == 3:
+                assert drew_by_hand > 0
+    for bad in (dict(players=5), dict(players=3, draw=3)):
+        try:
+            DemoGame(seed="x", record_to="", **bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"geçersiz masa kabul edildi: {bad}")
+
+
+def test_DM17b_free_for_all_private_tables_websocket():
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        os.environ["DOMINO_RECORD_PATH_NP"] = os.path.join(d, "np.jsonl")
+        import main
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            # 3 kişi, tek-tek; seviye istense de takımsızda yok
+            a = await websockets.connect(uri + "Ayla?create=3&draw=1&level=usta")
+            ja = json.loads(await a.recv())
+            assert ja["private"] and ja["seat"] == 0
+            la = await _recv_type(a, ("lobby",))
+            assert la["num_players"] == 3 and la["teams"] is False and la["draw"] == 1 and la["level"] is None
+            assert len(la["seats"]) == 3
+            b = await websockets.connect(uri + "Bora?code=" + ja["code"])
+            jb = json.loads(await b.recv())
+            assert jb["seat"] == 1
+            await a.send(json.dumps({"type": "start"}))
+            fa = await _recv_type(a, ("game_state",))
+            fb = await _recv_type(b, ("game_state",))
+            assert fa["num_players"] == 3 and fa["teams"] is False and fa["draw"] == 1 and fa["bot_seats"] == [2]
+            assert fa["boneyard_size"] == 7 and len(fa["hand_sizes"]) == 3
+            res = await _play_round({"a": a, "b": b}, random.Random(17), {"a": fa, "b": fb})
+            over = res[0][0]
+            assert over["teams"] is False and len(over["counted"]) == 3 and len(over["hands"]) == 3
+            assert over["hands"] == res[1][0]["hands"]
+            for _, states in res:                                  # her durumda yalnız kendi eli
+                assert all("hands" not in s for s in states)
+            room = main.rooms[ja["code"]]
+            assert room.game.ffa and room.game.match.players == 3 and room.game.bot == "greedy"
+            await a.close()
+            await b.close()
+            # 4 kişi takımsız: bazar yok, seviye yok; tek insan + 3 bot
+            c = await websockets.connect(uri + "Cem?create=4&teams=0&level=usta")      # seviye istense de yok
+            jc = json.loads(await c.recv())
+            lc = await _recv_type(c, ("lobby",))
+            assert lc["num_players"] == 4 and lc["teams"] is False and lc["level"] is None
+            for s in (1, 2, 3):
+                await c.send(json.dumps({"type": "bot", "seat": s, "on": True}))
+            await c.send(json.dumps({"type": "start"}))
+            fc = await _recv_type(c, ("game_state",))
+            assert fc["teams"] is False and fc["boneyard_size"] == 0 and fc["bot_seats"] == [1, 2, 3]
+            (over_c, _), = await _play_round({"c": c}, random.Random(18), {"c": fc})
+            assert len(over_c["counted"]) == 4 and over_c["teams"] is False
+            assert main.rooms[jc["code"]].game.match.players == 4
+            assert main.rooms[jc["code"]].game.bot == "greedy"
+            await c.close()
+            # takımlı 4 kişilik özel masa eskisi gibi (seviye var)
+            e = await websockets.connect(uri + "Ece?create=4&level=kolay")
+            json.loads(await e.recv())
+            le = await _recv_type(e, ("lobby",))
+            assert le["teams"] is True and le["level"] == "kolay"
+            await e.close()
+
+        try:
+            _serve(main, session, "dm17b")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH_NP", None)
+        recs = _load_json_lines(os.path.join(d, "np.jsonl"))
+        assert len(recs) == 2 and all(r["mode"] == "np" for r in recs)
+        for rec in recs:
+            replay_np(rec)

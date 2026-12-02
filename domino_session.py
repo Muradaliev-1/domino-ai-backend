@@ -33,10 +33,14 @@ class DominoRoom(Room):
     GAME_MESSAGES = ("move", "rematch", "draw")
 
     def __init__(self, room_id: str, seed: Optional[str] = None, players: int = 4, private: bool = False,
-                 level: Optional[str] = None):
+                 level: Optional[str] = None, teams=None, draw=None):
         super().__init__(room_id, seed=seed, players=players, private=private)
-        # yapay zekâ seviyesi (A-12); yalnız 4 kişide anlamlı, yoksa varsayılan bot
-        self.level = level if players == 4 and level in LEVELS else None
+        # takımsız 101 (F-08): 3 kişi hep takımsız; 4 kişide masa ayarı (teams=0). Çekiş: 3 kişide tek-tek (draw=1)
+        # ya da cüt-cüt (varsayılan 2). Sorgu dizesinden gelir ("0"/"1"), bu yüzden metin olarak da kabul edilir.
+        self.teams = players != 3 and str(teams).lower() not in ("0", "false", "no")
+        self.draw = 1 if players == 3 and str(draw) == "1" else 2
+        # yapay zekâ seviyesi (A-12); yalnız 4 kişilik takımlı masada anlamlı, yoksa varsayılan bot
+        self.level = level if players == 4 and self.teams and level in LEVELS else None
         self.game: Optional[DemoGame] = None
 
     # -- seçenekler: otomatik odada aynı seviyeyi seçenler eşleşir (seviyesiz → varsayılan seviyenin kuyruğu)
@@ -45,16 +49,23 @@ class DominoRoom(Room):
         level = opts.get("level")
         return level if level in LEVELS else DEFAULT_LEVEL
 
+    def options(self) -> dict:
+        level = self.level or (DEFAULT_LEVEL if self.players == 4 and self.teams else None)
+        return {"level": level, "teams": self.teams, "draw": self.draw}
+
     def lobby_extra(self) -> dict:
-        return {"level": self.level or (DEFAULT_LEVEL if self.players == 4 else None)}
+        return self.options()
 
     def join_extra(self) -> dict:
-        return {"level": self.level or (DEFAULT_LEVEL if self.players == 4 else None)}
+        return self.options()
 
     def labels(self) -> tuple:
-        """Özel masada tur sonu metni: 4 kişide tarafsız takım adı, 2 kişide oyuncu adları."""
-        if self.players == 4:
+        """Özel masada tur sonu metni: 4 kişilik takımlıda tarafsız takım adı, diğerlerinde oyuncu adları."""
+        if self.players == 4 and self.teams:
             return ("Takım A", "Takım B", "A", "B")
+        if self.players > 2:                               # takımsız: koltuk başına ad (boş koltukta bot)
+            n = self.seat_names()
+            return tuple(n.get(s, f"Yapay zekâ {s + 1}") for s in range(self.players))
         n = self.seat_names()
         a, b = n.get(0, "Yapay zekâ"), n.get(1, "Yapay zekâ")
         return (a, b, a, b)
@@ -111,10 +122,11 @@ class DominoRoom(Room):
             # özel masada oturan insanların koltukları (boş kalanları bot oynar); otomatik odada sabit düzen
             self.game = DemoGame(seed=self.seed, room_id=self.room_id, players=self.players,
                                  bot=level_bot(self.level, self.players),
-                                 human_seats=sorted(self.seat_names()) if self.private else None)
+                                 human_seats=sorted(self.seat_names()) if self.private else None,
+                                 teams=self.teams, draw=self.draw)
             if self.private:
                 self.game.team_labels = self.labels()
-        self.game.team_full_info = self.players == 4 and same_player(self.seat_names())
+        self.game.team_full_info = self.players == 4 and self.teams and same_player(self.seat_names())
         self.game.start_round()
         self.game_started = True
 

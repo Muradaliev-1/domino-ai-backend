@@ -13,14 +13,15 @@ import importlib  # noqa: E402
 DEMO = ["test_demo", "test_roomhub"]
 ENGINE = ["tests.test_round", "tests.test_match", "tests.test_invariants", "tests.test_belief", "tests.test_info",
           "tests.test_record", "tests.test_agents", "tests.test_oracle", "tests.test_search", "tests.test_weighted",
-          "tests.test_two_player"]
+          "tests.test_two_player", "tests.test_n_player"]
+NPLAYER = ["tests.test_n_player"]          # takımsız 101 (F-08); mutantları hızlı koşmak için ayrı grup
 
 
 def main():
     passed = failed = skipped = 0
     t0 = time.time()
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
-    mods = DEMO if only == "demo" else ENGINE if only == "engine" else DEMO + ENGINE
+    mods = {"demo": DEMO, "engine": ENGINE, "nplayer": NPLAYER}.get(only, DEMO + ENGINE)
     for modname in mods:
         passed, failed, skipped = run_module(importlib.import_module(modname), passed, failed, skipped)
     print(f"\n{passed} geçti, {failed} kaldı" + (f", {skipped} atlandı" if skipped else "") + f", {time.time() - t0:.1f}s")

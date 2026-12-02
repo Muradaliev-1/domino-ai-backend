@@ -139,7 +139,7 @@ class Room:
 
     # -- özel masa (F-02)
     def seat_order(self) -> tuple:
-        return (0, 2, 1, 3) if self.players == 4 else (0, 1)   # gelen önce partner koltuğuna
+        return (0, 2, 1, 3) if self.players == 4 else tuple(range(self.players))   # 4 kişide gelen önce partner koltuğuna
 
     def open_seats(self) -> list:
         taken = set(self.seat_of.values())
@@ -316,9 +316,9 @@ async def serve(ws: WebSocket, player_name: str, token: Optional[str] = None, mo
         await _message_loop(ws, room, room_id, slot, player_name)
         return
 
-    # Özel masa (F-02): create=2|4 kurar (kurucu 0. koltukta), code=KOD katılır (ilk boş koltuğa, sonra seçer)
-    if create in ("2", "4") or code is not None:
-        if create in ("2", "4"):
+    # Özel masa (F-02): create=2|3|4 kurar (kurucu 0. koltukta), code=KOD katılır (ilk boş koltuğa, sonra seçer)
+    if create in ("2", "3", "4") or code is not None:
+        if create in ("2", "3", "4"):
             room_id = new_code()
             room = GameRoom(room_id, seed=ROOM_SEED, players=int(create), private=True, **opts)
             rooms[room_id] = room
