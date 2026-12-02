@@ -73,9 +73,13 @@ async def get_records():
 @app.websocket("/ws/{player_name}")
 async def websocket_endpoint(ws: WebSocket, player_name: str, token: Optional[str] = None,
                              mode: Optional[str] = None, create: Optional[str] = None, code: Optional[str] = None,
-                             level: Optional[str] = None, teams: Optional[str] = None, draw: Optional[str] = None):
-    # domino seçenekleri: yapay zekâ seviyesi (A-12), takımlı/takımsız ve çekiş (F-08); oda katmanı yalnız taşır
-    await roomhub.serve(ws, player_name, token=token, mode=mode, create=create, code=code, opts={"level": level, "teams": teams, "draw": draw})
+                             level: Optional[str] = None, teams: Optional[str] = None, draw: Optional[str] = None,
+                             game: Optional[str] = None, knockout: Optional[str] = None, dominant: Optional[str] = None):
+    # domino seçenekleri: yapay zekâ seviyesi (A-12), takımlı/takımsız ve çekiş (F-08), oyun türü ve Telefon ayarları
+    # (F-07); oda katmanı yalnız taşır
+    await roomhub.serve(ws, player_name, token=token, mode=mode, create=create, code=code, opts={"level": level, "teams": teams, "draw": draw,
+                                                                                    "game": game, "knockout": knockout,
+                                                                                    "dominant": dominant})
 
 
 # Frontend static dosyaları (build sonrası)

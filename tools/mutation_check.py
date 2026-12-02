@@ -75,7 +75,7 @@ MUTANTS = [
     ("F-02: kurucu olmayan başlatıyor", "roomhub.py",
      "        if not self.private or slot != self.host:\n", "        if not self.private:\n"),
     ("F-02: oturanların koltukları oyuna verilmiyor", "domino_session.py",
-     "human_seats=sorted(self.seat_names()) if self.private else None", "human_seats=None"),
+     "            seats = sorted(self.seat_names()) if self.private else None", "            seats = None"),
     ("F-02: başlamış masaya giriliyor", "roomhub.py", "            elif room.game_started:\n", "            elif False:\n"),
     ("F-02: kurucu çıkınca kuruculuk devredilmiyor", "roomhub.py",
      "self.host = min(self.seat_of) if self.seat_of else None", "self.host = None"),
@@ -140,10 +140,10 @@ MUTANTS = [
     ('F-08: takımsız kayıt 4 kişilik biçimde', 'game.py', 'if self.players == 4 and not self.ffa else record_2p(r, meta)', 'if self.players == 4 else record_2p(r, meta)'),
     ('F-08: masada takımsız seçeneği okunmuyor', 'domino_session.py', '        self.teams = players != 3 and str(teams).lower() not in', '        self.teams = players != 3 and str(None).lower() not in'),
     ('F-08: masada çekiş seçeneği okunmuyor', 'domino_session.py', '        self.draw = 1 if players == 3 and str(draw) == "1" else 2', '        self.draw = 2'),
-    ('F-08: takımsızda seviye (4 kişilik ajan) uygulanıyor', 'domino_session.py', '        self.level = level if players == 4 and self.teams and level in LEVELS else None', '        self.level = level if players == 4 and level in LEVELS else None'),
+    ('F-08: takımsızda seviye (4 kişilik ajan) uygulanıyor', 'domino_session.py', 'self.level = (level if players == 4 and self.teams and self.game_type == "101" and level in LEVELS', 'self.level = (level if players == 4 and self.game_type == "101" and level in LEVELS'),
     ('F-08: oyuna takımsız/çekiş verilmiyor', 'domino_session.py', '                                 teams=self.teams, draw=self.draw)', '                                 )'),
     ('F-08: 3 kişilik masa kurulamıyor', 'roomhub.py', '    if create in ("2", "3", "4") or code is not None:', '    if create in ("2", "4") or code is not None:'),
-    ('F-08: uç seçenekleri sunucuya geçmiyor', 'main.py', 'opts={"level": level, "teams": teams, "draw": draw})', 'opts={"level": level})'),
+    ('F-08: uç seçenekleri sunucuya geçmiyor', 'main.py', 'opts={"level": level, "teams": teams, "draw": draw,', 'opts={"level": level,'),
     # F-08 takımsız 101 (3 kişi bazarlı, 4 kişi herkes kendine): motor mutantları yalnız nplayer testleriyle
     ('F-08: kapanma n yerine 2 pasla', 'domino/engine.py', '        elif self.consecutive_passes >= self.n:', '        elif self.consecutive_passes >= 2:', "nplayer"),
     ('F-08: sıra hep 4 oyuncuya göre', 'domino/engine.py', '            self.current_player = (p + 1) % self.n', '            self.current_player = (p + 1) % 4', "nplayer"),
@@ -184,6 +184,19 @@ MUTANTS = [
     ('F-07: ilk turda açılış merdiveni yok', 'domino/telefon.py', '            return TelefonRound(hands, bone, op[0], forced_opening=op[1], **kw)', '            return TelefonRound(hands, bone, op[0], **kw)', "telefon"),
     ('F-07: bot puana bakmıyor', 'domino/telefon.py', '            return (pts, m.tile[0] + m.tile[1], -SIDES.index(m.side))', '            return (0, m.tile[0] + m.tile[1], -SIDES.index(m.side))', "telefon"),
     ('F-07: kapanma n yerine 2 pasla', 'domino/telefon.py', '        elif self.consecutive_passes >= self.n:\n            self._finish("blocked", None)', '        elif self.consecutive_passes >= 2:\n            self._finish("blocked", None)', "telefon"),
+    # F-07 Telefon uygulama katmanı
+    ('F-07: masa oyun türünü okumuyor', 'domino_session.py', '        self.game_type = "telefon" if private and str(game).lower() == "telefon" else "101"', '        self.game_type = "101"'),
+    ('F-07: otomatik odada da Telefon', 'domino_session.py', '"telefon" if private and str(game).lower() == "telefon"', '"telefon" if str(game).lower() == "telefon"'),
+    ("F-07: Telefon'da 2 kişi çekiş ayarı yok", 'domino_session.py', '            self.draw = 1 if players < 4 and str(draw) == "1" else 2', '            pass'),
+    ('F-07: nokaut ayarı okunmuyor', 'domino_session.py', '        self.knockout = str(knockout).lower() not in ("0", "false", "no")', '        self.knockout = True'),
+    ('F-07: dominant ayarı okunmuyor', 'domino_session.py', '        self.dominant = int(dominant) if str(dominant) in', '        self.dominant = DEFAULT_DOMINANT if str(dominant) in'),
+    ('F-07: Telefon masasında seviye', 'domino_session.py', 'self.level = (level if players == 4 and self.teams and self.game_type == "101" and level in LEVELS', 'self.level = (level if players == 4 and self.teams and level in LEVELS'),
+    ('F-07: U/D hamlesi okunmuyor', 'telefon_game.py', '    side = d.get("side") or ("L" if d.get("to_left") else "R")', '    side = "L" if d.get("to_left") else "R"'),
+    ('F-07: canlı skorda tur puanı yok', 'telefon_game.py', '            live = [a + b for a, b in zip(live, r.side_points)]', '            pass'),
+    ('F-07: genel skor yazılmıyor', 'telefon_game.py', '            self.series[self.match.winner] += self.match.series_points', '            pass'),
+    ('F-07: bot Telefon botu değil', 'telefon_game.py', 'TEL_BOT = "telefon-greedy"', 'TEL_BOT = "greedy"'),
+    ('F-07: Telefon masası 101 oyunu kuruyor', 'domino_session.py', '            if self.game_type == "telefon":\n                self.game = TelefonGame(', '            if False:\n                self.game = TelefonGame('),
+    ('F-07: uç seçenekleri sunucuya geçmiyor', 'main.py', '"game": game, "knockout": knockout,', '"knockout": knockout,'),
 ]
 
 
@@ -196,7 +209,7 @@ def run_tests(root, only=None):
 
 
 def copy_tree(dst):
-    for name in ("game.py", "main.py", "roomhub.py", "domino_session.py", "DOMINO_VERSION"):
+    for name in ("game.py", "main.py", "roomhub.py", "domino_session.py", "telefon_game.py", "DOMINO_VERSION"):
         shutil.copy2(os.path.join(HERE, name), dst)
     for d in ("domino", "tests", "tools", "models"):
         shutil.copytree(os.path.join(HERE, d), os.path.join(dst, d), ignore=shutil.ignore_patterns("__pycache__"))

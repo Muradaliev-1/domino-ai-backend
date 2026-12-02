@@ -13,6 +13,8 @@ from typing import Dict, Optional
 from domino.engine import IllegalMove
 from game import DEFAULT_LEVEL, LEVELS, DemoGame, HUMAN_SEATS, level_bot, move_to_dict
 from roomhub import Room
+from domino.telefon import DEFAULT_DOMINANT, DOMINANT_CHOICES
+from telefon_game import TelefonGame
 
 BOT_DELAY = float(os.environ.get("DOMINO_BOT_DELAY", "0.8"))
 START_DELAY = 0.6   # tur başında ilk bot hamlesinden önce bekleme (sn), bkz. start_game
@@ -33,14 +35,22 @@ class DominoRoom(Room):
     GAME_MESSAGES = ("move", "rematch", "draw")
 
     def __init__(self, room_id: str, seed: Optional[str] = None, players: int = 4, private: bool = False,
-                 level: Optional[str] = None, teams=None, draw=None):
+                 level: Optional[str] = None, teams=None, draw=None, game=None, knockout=None, dominant=None):
         super().__init__(room_id, seed=seed, players=players, private=private)
+        # oyun türü (F-07): "101" (varsayılan) ya da "telefon" (yalnız özel masada; otomatik eşleşme 101)
+        self.game_type = "telefon" if private and str(game).lower() == "telefon" else "101"
         # takımsız 101 (F-08): 3 kişi hep takımsız; 4 kişide masa ayarı (teams=0). Çekiş: 3 kişide tek-tek (draw=1)
         # ya da cüt-cüt (varsayılan 2). Sorgu dizesinden gelir ("0"/"1"), bu yüzden metin olarak da kabul edilir.
         self.teams = players != 3 and str(teams).lower() not in ("0", "false", "no")
         self.draw = 1 if players == 3 and str(draw) == "1" else 2
-        # yapay zekâ seviyesi (A-12); yalnız 4 kişilik takımlı masada anlamlı, yoksa varsayılan bot
-        self.level = level if players == 4 and self.teams and level in LEVELS else None
+        # Telefon: çekiş 2 ve 3 kişide ayar; 35 nokaut aç/kapa (varsayılan açık); dominant eşiği
+        if self.game_type == "telefon":
+            self.draw = 1 if players < 4 and str(draw) == "1" else 2
+        self.knockout = str(knockout).lower() not in ("0", "false", "no")
+        self.dominant = int(dominant) if str(dominant) in {str(d) for d in DOMINANT_CHOICES} else DEFAULT_DOMINANT
+        # yapay zekâ seviyesi (A-12); yalnız 4 kişilik takımlı 101 masasında anlamlı, yoksa varsayılan bot
+        self.level = (level if players == 4 and self.teams and self.game_type == "101" and level in LEVELS
+                      else None)
         self.game: Optional[DemoGame] = None
 
     # -- seçenekler: otomatik odada aynı seviyeyi seçenler eşleşir (seviyesiz → varsayılan seviyenin kuyruğu)
@@ -50,8 +60,11 @@ class DominoRoom(Room):
         return level if level in LEVELS else DEFAULT_LEVEL
 
     def options(self) -> dict:
-        level = self.level or (DEFAULT_LEVEL if self.players == 4 and self.teams else None)
-        return {"level": level, "teams": self.teams, "draw": self.draw}
+        level = self.level or (DEFAULT_LEVEL if self.players == 4 and self.teams and self.game_type == "101" else None)
+        opts = {"level": level, "teams": self.teams, "draw": self.draw, "game": self.game_type}
+        if self.game_type == "telefon":
+            opts.update(knockout=self.knockout, dominant=self.dominant)
+        return opts
 
     def lobby_extra(self) -> dict:
         return self.options()
@@ -120,10 +133,16 @@ class DominoRoom(Room):
         """Yeni tur (maç bittiyse yeni maç). Tur ortasında çağrılmaz."""
         if self.game is None:
             # özel masada oturan insanların koltukları (boş kalanları bot oynar); otomatik odada sabit düzen
-            self.game = DemoGame(seed=self.seed, room_id=self.room_id, players=self.players,
-                                 bot=level_bot(self.level, self.players),
-                                 human_seats=sorted(self.seat_names()) if self.private else None,
-                                 teams=self.teams, draw=self.draw)
+            seats = sorted(self.seat_names()) if self.private else None
+            if self.game_type == "telefon":
+                self.game = TelefonGame(seed=self.seed, room_id=self.room_id, players=self.players, human_seats=seats,
+                                        teams=self.teams, draw=self.draw, knockout=self.knockout,
+                                        dominant=self.dominant)
+            else:
+                self.game = DemoGame(seed=self.seed, room_id=self.room_id, players=self.players,
+                                     bot=level_bot(self.level, self.players),
+                                     human_seats=seats,
+                                     teams=self.teams, draw=self.draw)
             if self.private:
                 self.game.team_labels = self.labels()
         self.game.team_full_info = self.players == 4 and self.teams and same_player(self.seat_names())
@@ -163,8 +182,8 @@ class DominoRoom(Room):
             await self.broadcast({
                 "type":   "agent_move",
                 "player": actor,                       # hamleyi yapan (B-09 düzeltildi)
-                "move":   move_to_dict(move),
-                "board":  [list(t) for t in g.round.board],
+                "move":   g.move_dict(move),
+                **g.board_payload(),
             })
             await self.broadcast_draws()
             if g.round_over:
@@ -195,8 +214,8 @@ class DominoRoom(Room):
             "type":   "human_move",
             "player": p_index,
             "name":   self.human_names.get(slot, f"Oyuncu {p_index + 1}"),
-            "move":   move_to_dict(move),
-            "board":  [list(t) for t in g.round.board],
+            "move":   g.move_dict(move),
+            **g.board_payload(),
         })
         await self.broadcast_draws()
         await self.send_states()

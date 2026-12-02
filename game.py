@@ -300,6 +300,13 @@ class DemoGame:
         self.match.apply_result(res)
         self.last_result = res
 
+    # -- yayın yardımcıları (oda katmanı oyun türünü bilmeden kullanır)
+    def move_dict(self, mv: Move) -> dict:
+        return move_to_dict(mv)
+
+    def board_payload(self) -> dict:
+        return {"board": [list(t) for t in self.round.board]}
+
     # -- mesajlar
     def state_for(self, player: int, names: dict, seat_names: Optional[dict] = None) -> dict:
         r = self.round

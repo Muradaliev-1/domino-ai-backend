@@ -1522,3 +1522,129 @@ def test_DM17b_free_for_all_private_tables_websocket():
         assert len(recs) == 2 and all(r["mode"] == "np" for r in recs)
         for rec in recs:
             replay_np(rec)
+
+
+# ── T-DM18: Telefon (365) masası (F-07) ──────────
+# T-DM18  TelefonGame: 2/3/4 kişi (takımlı ve takımsız) tam maç; insan elle çeker, bot `telefon-greedy`; kayıt "tel"
+#         biçiminde TelefonRound ile yeniden oynatılır (çekişler ve puanlar aynı), bağımsız TelefonMatch ile skor aynı;
+#         durumda yalnız kendi el, kollar ve canlı skor; U/D hamlesi sözlükten okunur; genel skor (1 ya da 2).
+# T-DM18b WebSocket: create=4&game=telefon&teams=1&knockout=0&dominant=235 lobide; seviye yok; tur sonuna kadar oynanır.
+
+from domino.telefon import TelefonMatch, TelefonRound  # noqa: E402
+import telefon_game  # noqa: E402
+from telefon_game import TelefonGame, tel_move_from_dict  # noqa: E402
+
+
+def replay_tel(rec: dict) -> TelefonRound:
+    assert rec["mode"] == "tel"
+    r = TelefonRound([[tuple(t) for t in h] for h in rec["initial_hands"]], [tuple(t) for t in rec["initial_boneyard"]],
+                     rec["starter"], tuple(rec["forced_opening"]) if rec["forced_opening"] else None,
+                     draw=rec["draw"], teams=rec["teams"], knockout=rec["knockout"])
+    for e in [e for e in rec["events"] if not e.get("draw")]:
+        r.apply(PASS if e.get("pass") else Move(norm(tuple(e["tile"])), e["side"] if r.board.line else "R"))
+    got = [({"player": e.player, "tile": list(e.tile), "side": e.side} if e.kind == "play"
+            else {"player": e.player, e.kind: True}) for e in r.events]
+    assert got == rec["events"], "olay dizisi kayıtla aynı değil"
+    assert [list(x) for x in r.plays] == rec["plays"]
+    assert r.result.points == rec["result"]["points"] and r.result.winner == rec["result"]["winner"]
+    assert list(r.result.side_points) == rec["result"]["side_points"]
+    return r
+
+
+def test_DM18_telefon_matches_replay():
+    assert tel_move_from_dict({"tile": [3, 1], "side": "U", "is_pass": False}, False) == Move((1, 3), "U")
+    assert tel_move_from_dict({"tile": [3, 1], "to_left": True, "is_pass": False}, False) == Move((1, 3), "L")
+    try:
+        tel_move_from_dict({"tile": [3, 1], "side": "X", "is_pass": False}, False)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("bilinmeyen kol kabul edildi")
+    with tempfile.TemporaryDirectory() as d:
+        for players, teams, draw in ((2, False, 1), (3, False, 2), (4, True, 2), (4, False, 2)):
+            path = os.path.join(d, f"tel{players}{int(teams)}.jsonl")
+            rng = random.Random(players * 10 + draw + teams)
+            g = TelefonGame(seed=f"tel{players}{teams}", record_to=path, players=players, teams=teams, draw=draw,
+                            human_seats=[0])
+            assert g.bot == "telefon-greedy" and g.match.nsides == (2 if teams else players)
+            while True:
+                g.start_round()
+                while not g.round_over:
+                    p = g.round.current_player
+                    if p in g.bot_controlled():
+                        g.bot_step()
+                        continue
+                    while g.must_draw(p):
+                        g.draw_one(p)
+                    st = g.state_for(p, {})
+                    assert st["game"] == "telefon" and st["teams"] is teams and len(st["hand_sizes"]) == players
+                    assert sorted(map(tuple, st["your_hand"])) == sorted(g.visible_hand(p))
+                    live = [a + b for a, b in zip(g.match.score, g.round.side_points)]
+                    assert st["match"]["score"] == live and st["round_points"] == list(g.round.side_points)
+                    if st["spinner_open"]:
+                        assert set(st["ends"]) == {"L", "R", "U", "D"}
+                    mv = rng.choice(st["legal_moves"])
+                    g.human_move(p, mv)
+                msg = g.round_over_message()
+                assert msg["game"] == "telefon" and len(msg["counted"]) == g.match.nsides
+                if g.match.winner is not None:
+                    break
+            assert sum(g.series) == g.match.series_points in (1, 2)
+            assert "MAÇ BİTTİ" in msg["winner"] and msg["series"] == g.series
+            recs = _load_json_lines(path)
+            ref = TelefonMatch(g.seed, players, teams=teams, draw=g.draw)
+            for rec in recs:
+                r = replay_tel(rec)
+                ref.new_round()
+                ref.apply_result(r.result)
+            assert ref.score == g.match.score and ref.winner == g.match.winner
+
+
+def test_DM18b_telefon_private_table_websocket():
+    try:
+        import uvicorn  # noqa: F401
+        import websockets
+    except ImportError as ex:
+        raise unittest.SkipTest(f"uvicorn/websockets yok: {ex}")
+    with tempfile.TemporaryDirectory() as d:
+        os.environ["DOMINO_RECORD_PATH_TEL"] = os.path.join(d, "tel.jsonl")
+        import main
+        from domino_session import DominoRoom
+        assert DominoRoom("x", game="telefon").game_type == "101"          # otomatik eşleşme yalnız 101
+        assert DominoRoom("x", private=True, game="telefon").game_type == "telefon"
+        assert DominoRoom("x", private=True, game="telefon", players=3, draw="1").draw == 1
+        assert DominoRoom("x", private=True, game="telefon", players=2, draw="1").draw == 1
+
+        async def session(port):
+            uri = f"ws://127.0.0.1:{port}/ws/"
+            a = await websockets.connect(uri + "Ayla?create=4&game=telefon&knockout=0&dominant=235&level=usta")
+            ja = json.loads(await a.recv())
+            la = await _recv_type(a, ("lobby",))
+            assert la["game"] == "telefon" and la["teams"] is True and la["knockout"] is False and la["dominant"] == 235
+            assert la["level"] is None
+            for s in (1, 2, 3):
+                await a.send(json.dumps({"type": "bot", "seat": s, "on": True}))
+            await a.send(json.dumps({"type": "start"}))
+            fa = await _recv_type(a, ("game_state",))
+            assert fa["game"] == "telefon" and fa["boneyard_size"] == 0 and fa["bot_seats"] == [1, 2, 3]
+            (over, states), = await _play_round({"a": a}, random.Random(18), {"a": fa})
+            assert over["game"] == "telefon" and len(over["counted"]) == 2 and "round_points" in over
+            assert all("hands" not in s for s in states)
+            room = main.rooms[ja["code"]]
+            assert isinstance(room.game, TelefonGame) and room.game.match.dominant == 235 and not room.game.knockout
+            await a.close()
+            # otomatik eşleşme Telefon değil: game=telefon yok sayılır (yalnız özel masa)
+            b = await websockets.connect(uri + "Bora?mode=2&game=telefon")
+            json.loads(await b.recv())
+            sb = await _recv_type(b, ("game_state",))
+            assert "game" not in sb
+            await b.close()
+
+        try:
+            _serve(main, session, "dm18b")
+        finally:
+            os.environ.pop("DOMINO_RECORD_PATH_TEL", None)
+        recs = _load_json_lines(os.path.join(d, "tel.jsonl"))
+        assert recs and all(r["mode"] == "tel" for r in recs)
+        for rec in recs:
+            replay_tel(rec)

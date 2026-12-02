@@ -58,6 +58,9 @@ AGENTS: Dict[str, Callable[..., Agent]] = {
 
 def make_agent(name: str, seed) -> Agent:
     """'oracle' ya da 'oracle@N' (N iterasyon): TAM BİLGİLİ referans (oracle.py), yalnız üst sınır için."""
+    if name == "telefon-greedy":                      # Telefon (F-07): en çok puanlı hamle (telefon.py)
+        from .telefon import TelefonGreedy
+        return TelefonGreedy(seed)
     if name == "oracle" or name.startswith("oracle@"):
         from .oracle import OracleMCTS
         return OracleMCTS(seed, iterations=int(name.split("@")[1])) if "@" in name else OracleMCTS(seed)
