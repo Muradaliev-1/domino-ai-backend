@@ -1530,7 +1530,8 @@ def test_DM17b_free_for_all_private_tables_websocket():
 #         durumda yalnız kendi el, kollar ve canlı skor; U/D hamlesi sözlükten okunur; genel skor (1 ya da 2).
 # T-DM18b WebSocket: create=4&game=telefon&teams=1&knockout=0&dominant=235 lobide; seviye yok; tur sonuna kadar oynanır.
 
-from domino.telefon import TelefonMatch, TelefonRound  # noqa: E402
+from domino.engine import ALL_TILES  # noqa: E402
+from domino.telefon import MultiMove, TelefonMatch, TelefonRound, make_multi  # noqa: E402
 import telefon_game  # noqa: E402
 from telefon_game import TelefonGame, tel_move_from_dict  # noqa: E402
 
@@ -1540,10 +1541,25 @@ def replay_tel(rec: dict) -> TelefonRound:
     r = TelefonRound([[tuple(t) for t in h] for h in rec["initial_hands"]], [tuple(t) for t in rec["initial_boneyard"]],
                      rec["starter"], tuple(rec["forced_opening"]) if rec["forced_opening"] else None,
                      draw=rec["draw"], teams=rec["teams"], knockout=rec["knockout"])
+    group = []                                     # birlikte atma: with_next olayları tek hamle
     for e in [e for e in rec["events"] if not e.get("draw")]:
-        r.apply(PASS if e.get("pass") else Move(norm(tuple(e["tile"])), e["side"] if r.board.line else "R"))
-    got = [({"player": e.player, "tile": list(e.tile), "side": e.side} if e.kind == "play"
-            else {"player": e.player, e.kind: True}) for e in r.events]
+        if e.get("pass"):
+            r.apply(PASS)
+            continue
+        group.append(Move(norm(tuple(e["tile"])), e["side"] if r.board.line else "R"))
+        if e.get("with_next"):
+            continue
+        r.apply(group[0] if len(group) == 1 else make_multi(group))
+        group = []
+    assert not group
+    got = []
+    for i, e in enumerate(r.events):
+        if e.kind == "play":
+            got.append({"player": e.player, "tile": list(e.tile), "side": e.side})
+            if i in r.joined:
+                got[-1]["with_next"] = True
+        else:
+            got.append({"player": e.player, e.kind: True})
     assert got == rec["events"], "olay dizisi kayıtla aynı değil"
     assert [list(x) for x in r.plays] == rec["plays"]
     assert r.result.points == rec["result"]["points"] and r.result.winner == rec["result"]["winner"]
@@ -1560,6 +1576,16 @@ def test_DM18_telefon_matches_replay():
         pass
     else:
         raise AssertionError("bilinmeyen kol kabul edildi")
+    mm = tel_move_from_dict({"tile": [1, 1], "side": "R", "is_pass": False,
+                             "parts": [{"tile": [1, 1], "side": "R"}, {"tile": [4, 4], "side": "L"}]}, False)
+    assert mm == MultiMove((Move((4, 4), "L"), Move((1, 1), "R")))
+    try:
+        tel_move_from_dict({"tile": [1, 1], "side": "R", "is_pass": False, "parts": [{"tile": [1, 1], "side": "R"}]}, False)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("tek parçalı birlikte atma kabul edildi")
+    multis = 0
     with tempfile.TemporaryDirectory() as d:
         for players, teams, draw in ((2, False, 1), (3, False, 2), (4, True, 2), (4, False, 2)):
             path = os.path.join(d, f"tel{players}{int(teams)}.jsonl")
@@ -1583,7 +1609,17 @@ def test_DM18_telefon_matches_replay():
                     assert st["match"]["score"] == live and st["round_points"] == list(g.round.side_points)
                     if st["spinner_open"]:
                         assert set(st["ends"]) == {"L", "R", "U", "D"}
-                    mv = rng.choice(st["legal_moves"])
+                    together = [x for x in st["legal_moves"] if x.get("parts")]
+                    for x in together:                     # birlikte atma yalnız çiftler, ayrı kollar, puanlı
+                        assert len(x["parts"]) >= 2 and all(y["tile"][0] == y["tile"][1] for y in x["parts"])
+                        assert len({y["side"] for y in x["parts"]}) == len(x["parts"])
+                    mv = rng.choice(together) if together and rng.random() < 0.7 else rng.choice(st["legal_moves"])
+                    if mv.get("parts"):
+                        multis += 1
+                        n0 = len(g.round.plays)
+                        g.human_move(p, mv)
+                        assert len(g.round.plays) == n0 + 1 and g.last_points > 0   # tek kez, son toplam
+                        continue
                     g.human_move(p, mv)
                 msg = g.round_over_message()
                 assert msg["game"] == "telefon" and len(msg["counted"]) == g.match.nsides
@@ -1592,12 +1628,35 @@ def test_DM18_telefon_matches_replay():
             assert sum(g.series) == g.match.series_points in (1, 2)
             assert "MAÇ BİTTİ" in msg["winner"] and msg["series"] == g.series
             recs = _load_json_lines(path)
+            multis += sum(1 for rec in recs for e in rec["events"] if e.get("with_next"))   # botlarınkiler de
             ref = TelefonMatch(g.seed, players, teams=teams, draw=g.draw)
             for rec in recs:
                 r = replay_tel(rec)
                 ref.new_round()
                 ref.apply_result(r.result)
             assert ref.score == g.match.score and ref.winner == g.match.winner
+    assert multis > 0, "birlikte atma hiç denenmedi"
+    # insan birlikte atar (kullanıcının örneği): sunucu `parts`ı okur, tek kez 10 yazar, yayında parçalar ve puan
+    from domino.telefon import TelBoard
+    g = TelefonGame(seed="multi", record_to="", players=2, teams=False, draw=1, human_seats=[0])
+    g.start_round()
+    r = g.round
+    rest = [t for t in ALL_TILES if t not in {(1, 1), (4, 4), (2, 3), (0, 6), (2, 5), (3, 5), (3, 4), (3, 6), (0, 5), (5, 6), (1, 6)}]
+    r._hands = [{(1, 1), (4, 4), (2, 3)}, {(0, 6), (2, 5), (3, 5)}]
+    r.boneyard = rest[:4]
+    r.board = TelBoard(line=[(4, 3), (3, 6), (6, 0), (0, 5), (5, 6), (6, 1)])
+    r.current_player = 0
+    g.pending.clear()
+    st = g.state_for(0, {})
+    together = [x for x in st["legal_moves"] if x.get("parts")]
+    assert together == [{"tile": [4, 4], "side": "L", "to_left": True, "is_pass": False,
+                         "parts": [{"tile": [4, 4], "side": "L"}, {"tile": [1, 1], "side": "R"}]}]
+    mv = g.human_move(0, {"tile": [1, 1], "side": "R", "is_pass": False,
+                          "parts": [{"tile": [1, 1], "side": "R"}, {"tile": [4, 4], "side": "L"}]})
+    assert g.last_points == 10 and r.plays == [(0, 10)] and r.hand(0) == ((2, 3),)
+    d = g.move_dict(mv)
+    assert d["points"] == 10 and [x["tile"] for x in d["parts"]] == [[4, 4], [1, 1]]
+    assert g.public_match()["score"][0] == 10
 
 
 def test_DM18b_telefon_private_table_websocket():

@@ -11,12 +11,16 @@ yuvarlanır; en düşük eşitse bütün eller havuza (sonraki turu kazanan alı
 Maç: 365'e tur sonunda bakılır; tek taraf geçtiyse kazanır, birden çok taraf geçtiyse bir tur daha oynanır ve en
 çok puanı olan kazanır. 35 nokaut (masa ayarı): tek oynayışta 35 alan maçı hemen kazanır (genel skora 1).
 Dominant: kazananın rakiplerinden en yükseği eşiğin altındaysa genel skora 2, değilse 1.
+Birlikte atma (kullanıcı, 2026-12-03): oyuncu sırasında elindeki 2-4 **çifti** birlikte atabilir; her biri ayrı bir
+açık uca gider ve hepsi konunca uç toplamı 5'in katıysa (> 0) o toplam bir kez yazılır. Yalnız puan yazdırıyorsa
+atılabilir; tek taşla puan yazılabiliyorken de serbesttir. Ara toplamlar yazılmaz.
 """
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, Tuple
+from itertools import combinations, product
+from typing import List, Optional, Sequence, Tuple, Union
 
 from .engine import ALL_TILES, PASS, Event, IllegalMove, Move, Tile, norm, opening_2p
 
@@ -27,6 +31,28 @@ DOMINANT_CHOICES = (205, 225, 235, 265)
 # Elde tek kalan 0|0 Telefon'da 10 sayılır (kullanıcı, 2026-12-03; 101'deki gibi)
 ZERO_ZERO_SINGLE_VALUE_TELEFON = 10
 SIDES = ("L", "R", "U", "D")
+
+
+@dataclass(frozen=True)
+class MultiMove:
+    """Birlikte atılan çiftler (en az 2; her biri ayrı kola; kanonik sıra L, R, U, D)."""
+    parts: Tuple[Move, ...]
+    is_pass = False                                   # alan değil: Move ile aynı arayüz
+
+    @property
+    def tiles(self) -> Tuple[Tile, ...]:
+        return tuple(m.tile for m in self.parts)
+
+
+AnyMove = Union[Move, MultiMove]
+
+
+def parts_of(move) -> Tuple[Move, ...]:
+    return move.parts if isinstance(move, MultiMove) else (move,)
+
+
+def make_multi(parts) -> MultiMove:
+    return MultiMove(tuple(sorted(parts, key=lambda m: SIDES.index(m.side))))
 
 
 def round_up5(x: int) -> int:
@@ -83,6 +109,30 @@ class TelBoard:
                     out.append(Move(t, s))
         return out
 
+    def multi_moves_for(self, hand) -> List[MultiMove]:
+        """Birlikte atma: elde açık bir uca uyan çiftlerden en az ikisi, her biri ayrı kola; yalnız son uç toplamı
+        5'in katıysa. Çift yalnız kendi sayısındaki uca uyar, iki çift aynı uca gidemez; çift konmak başka çifti
+        kapatmaz (bitişik iki çift aynı sayı ister), bu yüzden açık kollar atma boyunca aynı kalır."""
+        if not self.line:
+            return []
+        sides = self.open_sides()
+        opts = []
+        for t in sorted({norm(x) for x in hand}):
+            if t[0] == t[1]:
+                ms = [Move(t, sd) for sd in sides if self.end(sd) == t[0]]
+                if ms:
+                    opts.append(ms)
+        out: List[MultiMove] = []
+        for k in range(2, len(opts) + 1):
+            for group in combinations(opts, k):
+                for parts in product(*group):
+                    if len({m.side for m in parts}) != len(parts):
+                        continue
+                    mm = make_multi(parts)
+                    if self.points_after(mm) > 0:
+                        out.append(mm)
+        return out
+
     def place(self, move: Move) -> None:
         a, b = move.tile
         if not self.line:
@@ -127,7 +177,8 @@ class TelBoard:
         if move.is_pass:
             return 0
         b = self.clone()
-        b.place(move)
+        for m in parts_of(move):
+            b.place(m)
         s = b.ends_sum()
         return s if s > 0 and s % 5 == 0 else 0
 
@@ -202,6 +253,7 @@ class TelefonRound:
         self.consecutive_passes = 0
         self.events: List[Event] = []
         self.plays: List[Tuple[int, int]] = []     # puan yazan oynayışlar: (oyuncu, puan)
+        self.joined: set = set()                   # birlikte atmada sonraki olayla aynı hamle olan olay sıraları
         self.side_points = [0] * self.nsides
         self.last_tile_player: Optional[int] = None
         self.result: Optional[TelResult] = None
@@ -219,7 +271,7 @@ class TelefonRound:
     def hand_sizes(self) -> Tuple[int, ...]:
         return tuple(len(h) for h in self._hands)
 
-    def legal_moves(self) -> List[Move]:
+    def legal_moves(self) -> List[AnyMove]:
         if self.is_over:
             return []
         hand = sorted(self._hands[self.current_player])
@@ -227,9 +279,9 @@ class TelefonRound:
             if self.forced_opening is not None:
                 return [Move(self.forced_opening, "R")]
             return [Move(t, "R") for t in hand]
-        return self.board.moves_for(hand) or [PASS]
+        return (self.board.moves_for(hand) + self.board.multi_moves_for(hand)) or [PASS]
 
-    def apply(self, move: Move) -> None:
+    def apply(self, move: AnyMove) -> None:
         if move not in self.legal_moves():
             raise IllegalMove(f"yasadışı hamle: {move}")
         p = self.current_player
@@ -239,11 +291,17 @@ class TelefonRound:
             self.events.append(Event(p, "pass", None, None, lv, rv))
             self.consecutive_passes += 1
         else:
-            self._hands[p].remove(move.tile)
-            self.board.place(move)
+            parts = parts_of(move)
+            for i, m in enumerate(parts):
+                lv = self.board.end("L") if self.board.line else -1
+                rv = self.board.end("R") if self.board.line else -1
+                self._hands[p].remove(m.tile)
+                self.board.place(m)
+                if i < len(parts) - 1:
+                    self.joined.add(len(self.events))
+                self.events.append(Event(p, "play", m.tile, m.side, lv, rv))
             self.consecutive_passes = 0
             self.last_tile_player = p
-            self.events.append(Event(p, "play", move.tile, move.side, lv, rv))
             s = self.board.ends_sum()
             if s > 0 and s % 5 == 0:
                 self.plays.append((p, s))
@@ -390,10 +448,11 @@ class TelefonGreedy:
     def __init__(self, seed=0):
         pass
 
-    def act(self, obs: TelObservation, legal: Sequence[Move], match=None) -> Move:
-        def key(m: Move):
+    def act(self, obs: TelObservation, legal: Sequence[AnyMove], match=None) -> AnyMove:
+        def key(m):
             if m.is_pass:
                 return (-1, -1, SIDES.index("L"))
             pts = obs.board.points_after(m) if obs.board.line else opening_points(m.tile)
-            return (pts, m.tile[0] + m.tile[1], -SIDES.index(m.side))
+            ps = parts_of(m)
+            return (pts, sum(a + b for a, b in (x.tile for x in ps)), -SIDES.index(ps[0].side))
         return max(legal, key=key)

@@ -272,7 +272,8 @@ class DemoGame:
         bone = list(getattr(self.round, "boneyard", ()))
         self.round.apply(mv)
         k = getattr(self.round, "draw_batch", 2)       # çekiş başına taş: 2 kişide 2, takımsızda masa ayarı
-        self.draws = [(e.player, k) for e in self.round.events[n + 1:] if e.kind == "draw"]
+        # hamlenin olay(lar)ından sonraki çekişler (Telefon'da birlikte atma birden çok olay yazar)
+        self.draws = [(e.player, k) for e in self.round.events[n:] if e.kind == "draw"]
         if self.draws and self.draws[0][0] not in self.bot_controlled() and not self.round.is_over:
             # insanın zorunlu çekişi: taşlar bazar sırasıyla bekler, oyuncu tek tek çeker (yayın draw_one ile)
             self.pending[self.draws[0][0]] = bone[:len(bone) - len(self.round.boneyard)]

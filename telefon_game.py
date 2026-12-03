@@ -5,6 +5,7 @@ devralır, kayıt); kurallar domino.telefon'dan. Bot yalnız kendi gözlemini g�
 Protokol (101'e ek): durumda `game: "telefon"`, `arms` (yukarı/aşağı kollar), `spinner` (çatalın ana sıradaki yeri,
 yoksa -1), `spinner_open`, `ends` (açık kolların uç sayıları), `round_points` (tur içinde yazılanlar);
 hamlede `side` ("L" | "R" | "U" | "D"; `to_left` geriye uyum için). Maç skoru tur içinde canlıdır.
+Birlikte atma (çiftler): hamlede `parts` = [{"tile", "side"}, ...] (en az 2); `tile`/`side` ilk parçanınki.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import os
 from typing import Optional, Sequence
 
 from domino.engine import PASS, IllegalMove, Move, missing_from_events, norm  # noqa: F401
-from domino.telefon import DEFAULT_DOMINANT, DOMINANT_CHOICES, SIDES, TelefonMatch
+from domino.telefon import DEFAULT_DOMINANT, DOMINANT_CHOICES, SIDES, MultiMove, TelefonMatch, make_multi
 from game import BACKEND_DIR, DemoGame
 
 TEL_BOT = "telefon-greedy"
@@ -22,29 +23,44 @@ def record_path_tel() -> str:
     return os.environ.get("DOMINO_RECORD_PATH_TEL", os.path.join(BACKEND_DIR, "records", "demotel.jsonl"))
 
 
-def tel_move_to_dict(m: Move) -> dict:
+def tel_move_to_dict(m) -> dict:
     if m.is_pass:
         return {"tile": [0, 0], "side": None, "to_left": False, "is_pass": True}
+    if isinstance(m, MultiMove):
+        first = m.parts[0]
+        return {"tile": list(first.tile), "side": first.side, "to_left": first.side == "L", "is_pass": False,
+                "parts": [{"tile": list(x.tile), "side": x.side} for x in m.parts]}
     return {"tile": list(m.tile), "side": m.side, "to_left": m.side == "L", "is_pass": False}
 
 
-def tel_move_from_dict(d: dict, board_empty: bool) -> Move:
-    if d.get("is_pass"):
-        return PASS
+def _one(d: dict) -> Move:
     t = norm(tuple(int(x) for x in d["tile"]))
-    if board_empty:
-        return Move(t, "R")
     side = d.get("side") or ("L" if d.get("to_left") else "R")
     if side not in SIDES:
         raise ValueError("kol L, R, U ya da D olmalı")
     return Move(t, side)
 
 
+def tel_move_from_dict(d: dict, board_empty: bool):
+    if d.get("is_pass"):
+        return PASS
+    if board_empty:
+        return Move(norm(tuple(int(x) for x in d["tile"])), "R")
+    parts = d.get("parts")
+    if parts:
+        if not isinstance(parts, list) or len(parts) < 2:
+            raise ValueError("birlikte atma en az 2 taş")
+        return make_multi([_one(x) for x in parts])
+    return _one(d)
+
+
 def record_tel(r, meta: dict) -> dict:
     ev = []
-    for e in r.events:
+    for i, e in enumerate(r.events):
         if e.kind == "play":
             ev.append({"player": e.player, "tile": list(e.tile), "side": e.side})
+            if i in r.joined:                              # birlikte atma: sonraki olayla tek hamle
+                ev[-1]["with_next"] = True
         else:
             ev.append({"player": e.player, e.kind: True})
     res = r.result

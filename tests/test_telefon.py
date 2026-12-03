@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from domino.engine import ALL_TILES, PASS, IllegalMove, Move  # noqa: E402
-from domino.telefon import (KNOCKOUT, TelBoard, TelefonGreedy, TelefonMatch, TelefonRound, TelResult,  # noqa: E402
+from domino.telefon import (KNOCKOUT, MultiMove, TelBoard, TelefonGreedy, TelefonMatch, TelefonRound, TelResult,  # noqa: E402
                             deal_telefon, opening_points, round_up5, tel_hand_value)
 
 
@@ -249,6 +249,51 @@ def test_T7_invariants_random():
             assert sum(r.result.side_points) == sum(x for _, x in r.plays)
             m.apply_result(r.result)
         assert m.winner is not None and m.series_points in (1, 2)
+
+
+def test_T9_play_doubles_together():
+    # kullanıcının örneği (2026-12-03): uçlar 4 ve 1; 1|1 sağa + 4|4 sola: 8 + 2 = 10 (tek tek 9 ve 6, puansız)
+    b = TelBoard(line=[(4, 3), (3, 6), (6, 0), (0, 5), (5, 6), (6, 1)])
+    hand = [(1, 1), (1, 2), (2, 5), (4, 4), (4, 5), (6, 6)]
+    assert b.points_after(Move((1, 1), "R")) == 0 and b.points_after(Move((4, 4), "L")) == 0
+    mm = b.multi_moves_for(hand)
+    assert mm == [MultiMove((Move((4, 4), "L"), Move((1, 1), "R")))] and b.points_after(mm[0]) == 10
+    # puan yazdırmıyorsa birlikte atılamaz; çift olmayan taş birlikte atılamaz
+    b2 = TelBoard(line=[(4, 3), (3, 2)])
+    assert b2.multi_moves_for([(2, 2), (4, 4)]) == []                 # 8 + 4 = 12: puansız, birlikte atılamaz
+    
+    r = _round([[(1, 1), (4, 4), (2, 3)], [(0, 6), (2, 5), (3, 5)]], starter=0)
+    r.board = TelBoard(line=[(4, 3), (3, 6), (6, 0), (0, 5), (5, 6), (6, 1)])
+    legal = r.legal_moves()
+    multi = [m for m in legal if isinstance(m, MultiMove)]
+    assert len(multi) == 1 and Move((1, 1), "R") in legal and Move((4, 4), "L") in legal
+    r.apply(multi[0])
+    assert r.plays == [(0, 10)] and r.side_points == [10, 0] and r.hand(0) == ((2, 3),)
+    assert [e.tile for e in r.events] == [(4, 4), (1, 1)] and r.joined == {0} and r.current_player == 1
+    assert r.board.line[0] == (4, 4) and r.board.line[-1] == (1, 1)
+    try:
+        r.apply(MultiMove((Move((0, 6), "L"), Move((2, 5), "R"))))
+    except IllegalMove:
+        pass
+    else:
+        raise AssertionError("çift olmayan birlikte atma kabul edildi")
+    # telefon açık, kollar boş (0 sayılır): 2|2 sola + 3|3 sağa = 4 + 6 = 10
+    b3 = TelBoard(line=[(2, 6), (6, 6), (6, 3)], spin=1)
+    assert [b3.points_after(x) for x in b3.multi_moves_for([(2, 2), (3, 3), (6, 1)])] == [10]
+    b4 = TelBoard(line=[(2, 6), (6, 6), (6, 3)], up=[(6, 4)], down=[(6, 5)], spin=1)
+    mm4 = b4.multi_moves_for([(2, 2), (3, 3), (4, 4), (5, 5)])
+    sums = {tuple(x.tile for x in m.parts): b4.points_after(m) for m in mm4}
+    # uçlar L=2, R=3, U=4, D=5: yalnız toplamı 5'in katı olanlar (2|2+4|4 = 20, 2|2+4|4+5|5 = 25)
+    assert sums == {((2, 2), (4, 4)): 4 + 3 + 8 + 5, ((2, 2), (4, 4), (5, 5)): 4 + 3 + 8 + 10}
+    # bot birlikte atmayı puana göre seçer
+    best = TelefonGreedy().act(type("O", (), {"board": b})(), b.moves_for(hand) + mm)
+    assert best == mm[0]
+    # tek taş 15 yazarken (5|6 aşağı: 2+3+4+6) birlikte atma 25 yazar (2|2, 4|4, 5|5): bot 25'i seçer
+    hand4 = [(2, 2), (4, 4), (5, 5), (5, 6)]
+    legal4 = b4.moves_for(hand4) + b4.multi_moves_for(hand4)
+    assert b4.points_after(Move((5, 6), "D")) == 15
+    best4 = TelefonGreedy().act(type("O", (), {"board": b4})(), legal4)
+    assert isinstance(best4, MultiMove) and b4.points_after(best4) == 25
 
 
 def test_T8_greedy_bot_and_bad_input():
