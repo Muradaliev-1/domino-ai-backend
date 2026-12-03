@@ -2,8 +2,9 @@
 Telefon (365) motoru (F-07). Kurallar: uygulama vault'u `docs/04 - Oyun Kuralları.md`, "Telefon (365)".
 101 motoruna (engine.py) dokunmaz; yalnız ortak parçaları (Move, Event, dağıtım, açılış merdiveni) kullanır.
 
-Tahta (TelBoard): ana sıra (soldan sağa yönlü taşlar) + masaya gelen ilk çift ("çatal"). Çatalın iki yanı da
-kapanınca yukarı (U) ve aşağı (D) kolları açılır. Uç toplamı: kolun ucundaki çift iki kez sayılır; açık çatalın
+Tahta (TelBoard): ana sıra (soldan sağa yönlü taşlar) + çatal ("telefon"): iki yanı **ilk kapanan** çift
+(kullanıcı, 2026-12-03; masaya ilk gelen çift olmayabilir). O andan sonra yukarı (U) ve aşağı (D) kolları da açılır;
+sonraki çiftler açılmaz. Uç toplamı: kolun ucundaki çift iki kez sayılır; açık çatalın
 boş kolu 0. Masada tek taş varken yalnız 5|5 = 10 ve 5|0 = 5 sayılır. Her oynayışta toplam 5'in katıysa oynayanın
 tarafına yazılır. Tur sonu: bitirene rakiplerin el toplamı, kapanmada düşük el kazanır; ikisi de 5'e yukarı
 yuvarlanır; en düşük eşitse bütün eller havuza (sonraki turu kazanan alır). 13 eşiği ve R-19 yok.
@@ -23,8 +24,8 @@ TARGET = 365
 KNOCKOUT = 35
 DEFAULT_DOMINANT = 225
 DOMINANT_CHOICES = (205, 225, 235, 265)
-# Açık soru (04, 2026-12-02): tek kalan 0|0 Telefon'da 10 mu? Cevap gelene kadar 0 (düz pip toplamı).
-ZERO_ZERO_SINGLE_VALUE_TELEFON = 0
+# Elde tek kalan 0|0 Telefon'da 10 sayılır (kullanıcı, 2026-12-03; 101'deki gibi)
+ZERO_ZERO_SINGLE_VALUE_TELEFON = 10
 SIDES = ("L", "R", "U", "D")
 
 
@@ -51,7 +52,7 @@ class TelBoard:
     line: List[Tile] = field(default_factory=list)   # yönlü, soldan sağa
     up: List[Tile] = field(default_factory=list)     # çataldan dışa doğru yönlü
     down: List[Tile] = field(default_factory=list)
-    spin: Optional[int] = None                       # çatalın ana sıradaki yeri (solundaki taş sayısı)
+    spin: Optional[int] = None                       # çatalın ana sıradaki yeri; iki yanı kapanana dek None
 
     def clone(self) -> "TelBoard":
         return TelBoard(list(self.line), list(self.up), list(self.down), self.spin)
@@ -86,20 +87,21 @@ class TelBoard:
         a, b = move.tile
         if not self.line:
             self.line.append((a, b))
-            if a == b:
-                self.spin = 0
             return
         v = self.end(move.side)
         if move.side == "L":
+            # uçtaki çiftin iç yanı zaten kapalıysa (sırada tek değilse) bu taş ikinci yanını kapatır: telefon olur
+            closes = self.spin is None and len(self.line) > 1 and self.line[0][0] == self.line[0][1]
             self.line.insert(0, (a, b) if b == v else (b, a))
             if self.spin is not None:
                 self.spin += 1
-            elif a == b:
-                self.spin = 0
+            elif closes:
+                self.spin = 1
         elif move.side == "R":
+            closes = self.spin is None and len(self.line) > 1 and self.line[-1][0] == self.line[-1][1]
             self.line.append((a, b) if a == v else (b, a))
-            if self.spin is None and a == b:
-                self.spin = len(self.line) - 1
+            if closes:
+                self.spin = len(self.line) - 2
         else:
             arm = self.up if move.side == "U" else self.down
             arm.append((a, b) if a == v else (b, a))

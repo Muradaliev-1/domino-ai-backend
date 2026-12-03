@@ -164,9 +164,11 @@ MUTANTS = [
     # F-07 Telefon (365) motoru: yalnız telefon testleriyle
     ("F-07: açılışta her 5'in katı puan", 'domino/telefon.py', '    return 10 if t == (5, 5) else 5 if t == (0, 5) else 0', '    return (t[0] + t[1]) if (t[0] + t[1]) % 5 == 0 else 0', "telefon"),
     ('F-07: kol ucundaki çift bir kez sayılıyor', 'domino/telefon.py', '            return 2 * v if t[0] == t[1] else v', '            return v', "telefon"),
-    ('F-07: çatal tek yanı kapanınca açılıyor', 'domino/telefon.py', '        return self.spin is not None and 0 < self.spin < len(self.line) - 1', '        return self.spin is not None and len(self.line) > 1', "telefon"),
+    ('F-07: masada tek çift ilk eklemede telefon oluyor', 'domino/telefon.py', '            closes = self.spin is None and len(self.line) > 1 and self.line[0][0] == self.line[0][1]', '            closes = self.spin is None and self.line[0][0] == self.line[0][1]', "telefon"),
+    ('F-07: masaya ilk gelen çift telefon (iki yanı kapanmadan)', 'domino/telefon.py', '            self.line.append((a, b))\n            return', '            self.line.append((a, b))\n            self.spin = 0 if a == b else None\n            return', "telefon"),
+    ("F-07: tek kalan 0|0 Telefon'da 0", 'domino/telefon.py', 'ZERO_ZERO_SINGLE_VALUE_TELEFON = 10', 'ZERO_ZERO_SINGLE_VALUE_TELEFON = 0', "telefon"),
     ('F-07: boş kol çatal sayısıyla sayılıyor', 'domino/telefon.py', '                if arm:\n                    s += val(arm[-1], arm[-1][1])', '                s += val(arm[-1], arm[-1][1]) if arm else self.line[self.spin][0]', "telefon"),
-    ('F-07: sonraki çift de çatal oluyor', 'domino/telefon.py', '            if self.spin is None and a == b:\n                self.spin = len(self.line) - 1', '            if a == b:\n                self.spin = len(self.line) - 1', "telefon"),
+    ('F-07: sonraki çift de telefon oluyor', 'domino/telefon.py', '            closes = self.spin is None and len(self.line) > 1 and self.line[-1][0] == self.line[-1][1]', '            closes = len(self.line) > 1 and self.line[-1][0] == self.line[-1][1]', "telefon"),
     ('F-07: sola eklemede çatal yeri kaymıyor', 'domino/telefon.py', '            if self.spin is not None:\n                self.spin += 1', '            if self.spin is not None:\n                pass', "telefon"),
     ("F-07: 5'in katı olmayan da yazılıyor", 'domino/telefon.py', '            if s > 0 and s % 5 == 0:\n                self.plays.append((p, s))', '            if s > 0:\n                self.plays.append((p, s))', "telefon"),
     ('F-07: puan takıma değil oyuncu koltuğuna', 'domino/telefon.py', '        return p % 2 if self.teams else p', '        return p if p < self.nsides else 0', "telefon"),

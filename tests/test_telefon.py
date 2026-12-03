@@ -35,29 +35,43 @@ def test_T1_board_spinner_and_ends():
     assert [opening_points(t) for t in ((5, 5), (0, 5), (5, 0), (2, 3), (4, 6), (0, 0), (1, 4))] == [10, 5, 5, 0, 0, 0, 0]
     assert board(((2, 3), "R")).ends_sum() == 0                     # 5'in katı ama açılış: puansız
     b = board(((6, 6), "R"))
-    assert b.spin == 0 and not b.spinner_open and b.open_sides() == ("L", "R")
+    assert b.spin is None and not b.spinner_open and b.open_sides() == ("L", "R")
     b.place(Move((3, 6), "L"))                                      # 3 | 6-6 : çift kol ucunda iki kez
-    assert b.ends_sum() == 3 + 12 and not b.spinner_open
-    b.place(Move((4, 6), "R"))                                      # iki yan kapandı: 4 yön
-    assert b.spinner_open and b.open_sides() == ("L", "R", "U", "D") and b.end("U") == 6
+    assert b.ends_sum() == 3 + 12 and not b.spinner_open and b.spin is None
+    b.place(Move((4, 6), "R"))                                      # iki yan kapandı: telefon, 4 yön
+    assert b.spinner_open and b.spin == 1 and b.open_sides() == ("L", "R", "U", "D") and b.end("U") == 6
     assert b.ends_sum() == 3 + 4                                    # boş U/D kolu 0
     b.place(Move((6, 1), "U"))
     assert b.ends_sum() == 3 + 4 + 1 and b.up == [(6, 1)]
     b.place(Move((1, 1), "U"))                                      # kol ucunda çift: iki kez
     assert b.ends_sum() == 3 + 4 + 2 and b.spin == 1
-    # ilk çift sonradan gelir: o çatal olur; sonraki çiftler açılmaz
+    # açılış çift değil, çift sonradan gelir: iki yanı kapanınca telefon olur
     b = board(((2, 3), "R"), ((3, 3), "R"))
-    assert b.spin == 1 and b.ends_sum() == 2 + 6
-    b.place(Move((2, 2), "L"))
-    assert b.spin == 2 and b.ends_sum() == 4 + 6
+    assert b.spin is None and b.ends_sum() == 2 + 6
+    b.place(Move((2, 2), "L"))                                      # ikinci çift, o da yalnız bir yanı kapalı
+    assert b.spin is None and b.ends_sum() == 4 + 6
     b.place(Move((3, 5), "R"))
-    assert b.spinner_open and b.end("U") == 3
+    assert b.spinner_open and b.spin == 2 and b.end("U") == 3
+    # kullanıcının gördüğü hata (2026-12-03): masaya ilk gelen 1|1 ama iki yanı ilk kapanan 6|6: telefon 6|6
+    b = board(((1, 1), "R"), ((1, 6), "R"), ((6, 6), "R"))
+    assert b.spin is None
+    b.place(Move((6, 3), "R"))                                      # 6|6 iki yanı kapandı (1|1'in solu açık)
+    assert b.spin == 2 and b.line[b.spin] == (6, 6) and b.end("U") == 6
+    b.place(Move((4, 1), "L"))                                      # 1|1 de kapandı ama telefon değişmez
+    assert b.spin == 3 and b.line[b.spin] == (6, 6) and b.open_sides() == ("L", "R", "U", "D")
     b2 = board(((1, 2), "R"), ((2, 2), "R"), ((2, 4), "R"))          # 1|2 - 2|2 - 2|4: iki yanı kapalı
     assert b2.spinner_open and b2.spin == 1 and b2.ends_sum() == 1 + 4
     b3 = board(((2, 2), "R"), ((2, 4), "R"))
-    assert not b3.spinner_open and b3.ends_sum() == 4 + 4            # sol uç hâlâ çatal: 2+2
-    b3.place(Move((4, 4), "R"))                                      # ikinci çift: çatal değil
-    assert b3.spin == 0 and b3.ends_sum() == 4 + 8
+    assert not b3.spinner_open and b3.spin is None and b3.ends_sum() == 4 + 4    # sol uç çift: 2+2
+    b3.place(Move((4, 4), "R"))
+    assert b3.spin is None and b3.ends_sum() == 4 + 8
+    b3.place(Move((5, 2), "L"))                                     # 2|2 iki yanı kapandı: telefon
+    assert b3.spin == 1 and b3.ends_sum() == 5 + 8
+    b3.place(Move((4, 0), "R"))                                     # 4|4 da kapandı: açılmaz
+    assert b3.spin == 1 and b3.line[1] == (2, 2)
+    # sola eklemede uçtaki tek çift (masada yalnız o) bir yanı kapanır, telefon olmaz
+    b4 = board(((5, 5), "R"), ((5, 1), "L"))
+    assert b4.spin is None and not b4.spinner_open
 
 
 def _round(hands, bone=(), starter=0, **kw):
@@ -134,7 +148,8 @@ def test_T4_round_end_scoring():
     r3._hands = [{(1, 2)}, set(), {(4, 6)}]
     r3._finish("out", 1)
     assert r3.result.winner == 1 and r3.result.points == 15        # 3 + 10 = 13 → 15
-    assert tel_hand_value([(0, 0)]) == 0                           # açık soru: şimdilik 0
+    assert tel_hand_value([(0, 0)]) == 10                          # tek kalan 0|0 = 10 (kullanıcı, 2026-12-03)
+    assert tel_hand_value([(0, 0), (1, 2)]) == 3                   # yanında taş varsa 0
 
 
 def _res(reason, w, pts=0, pot=0, sp=(0, 0), last=0):
