@@ -206,6 +206,18 @@ MUTANTS = [
     ('F-07: bot Telefon botu değil', 'telefon_game.py', 'TEL_BOT = "telefon-greedy"', 'TEL_BOT = "greedy"'),
     ('F-07: Telefon masası 101 oyunu kuruyor', 'domino_session.py', '            if self.game_type == "telefon":\n                self.game = TelefonGame(', '            if False:\n                self.game = TelefonGame('),
     ('F-07: uç seçenekleri sunucuya geçmiyor', 'main.py', '"game": game, "knockout": knockout,', '"knockout": knockout,'),
+    # Ü3 hesap ve arkadaşlar (store.py, accounts.py)
+    ('Ü3: misafir anahtarı veritabanına açık yazılıyor', 'store.py', '("guest", secret_hash(secret), uid, now))', '("guest", secret, uid, now))'),
+    ('Ü3: ad temizlenmiyor', 'store.py', '    n = " ".join(name.split())', '    n = name'),
+    ('Ü3: ad uzunluk sınırı yok', 'store.py', 'if not n or len(n) > NAME_MAX or', 'if not n or'),
+    ('Ü3: arkadaş kodu büyük harfe çevrilmiyor', 'store.py', 'for ch in str(code or "").upper() if', 'for ch in str(code or "") if'),
+    ('Ü3: arkadaşlık tek yönlü', 'store.py', 'for a, b in ((uid, other["id"]), (other["id"], uid)):', 'for a, b in ((uid, other["id"]),):'),
+    ('Ü3: kendini arkadaş ekleyebiliyor', 'store.py', '        if other["id"] == uid:', '        if False:'),
+    ('Ü3: arkadaş sınırı yok', 'store.py', '        if len(self.friends(uid)) >= FRIENDS_MAX or len(self.friends(other["id"])) >= FRIENDS_MAX:', '        if False:'),
+    ('Ü3: silme tek yönlü', 'store.py', '"DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)"', '"DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (0 = 1 AND ? = ?)"'),
+    ('Ü3: anahtarsız istek reddedilmiyor', 'accounts.py', '    if not u:\n        raise HTTPException(401', '    if False:\n        raise HTTPException(401'),
+    ('Ü3: başkasına iç kimlik gidiyor', 'accounts.py', '    return {"name": u["name"], "friend_code": u["friend_code"]}', '    return dict(u)'),
+    ('Ü3: hesap silme uç noktası silmiyor', 'accounts.py', '    store().delete_user(_me(authorization)["id"])', '    _me(authorization)'),
 ]
 
 
@@ -218,7 +230,7 @@ def run_tests(root, only=None):
 
 
 def copy_tree(dst):
-    for name in ("game.py", "main.py", "roomhub.py", "domino_session.py", "telefon_game.py", "DOMINO_VERSION"):
+    for name in ("game.py", "main.py", "roomhub.py", "domino_session.py", "telefon_game.py", "store.py", "accounts.py", "DOMINO_VERSION"):
         shutil.copy2(os.path.join(HERE, name), dst)
     for d in ("domino", "tests", "tools", "models"):
         shutil.copytree(os.path.join(HERE, d), os.path.join(dst, d), ignore=shutil.ignore_patterns("__pycache__"))

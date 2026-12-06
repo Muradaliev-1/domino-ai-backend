@@ -15,6 +15,7 @@ Bot gizli elleri görmez: yalnız kendi gözlemi + yasal hamleler + public maç 
 Ortam değişkenleri (isteğe bağlı): DOMINO_BOT (varsayılan: game.DEFAULT_BOT), DOMINO_RECORD_PATH
 (varsayılan records/demo.jsonl), DOMINO_BOT_DELAY (bot hamlesinden sonra bekleme, sn, varsayılan 0.8),
 DOMINO_RECONNECT_GRACE (kopan koltuğun tutulduğu süre, sn, varsayılan 60).
+DATABASE_URL (hesap/arkadaş kaydı; Neon Postgres adresi, yoksa yerel SQLite data/app.db, A-18).
 """
 
 import os
@@ -26,6 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, PlainTextResponse
 
+import accounts
 import domino_session
 import roomhub
 from domino_session import DominoRoom, same_player  # noqa: F401  (testler main.same_player kullanır)
@@ -45,6 +47,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# Ü3 hesap ve arkadaşlar (uygulama geneli, kalıcı kayıt: store.py)
+app.include_router(accounts.router)
 
 
 @app.get("/")
