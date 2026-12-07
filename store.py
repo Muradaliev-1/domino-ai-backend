@@ -83,9 +83,9 @@ class Store:
         url = url or os.environ.get("DATABASE_URL") or "sqlite:///data/app.db"
         self.postgres = url.startswith(("postgres://", "postgresql://"))
         self._lock = threading.Lock()
+        self._url = url
         if self.postgres:
-            import psycopg  # yalnız canlıda gerekir (requirements.txt)
-            self._conn = psycopg.connect(url, autocommit=True)
+            self._conn = self._pg_connect()
         else:
             path = url[len("sqlite:///"):] if url.startswith("sqlite:///") else url
             if path != ":memory:" and os.path.dirname(path):
@@ -100,12 +100,28 @@ class Store:
         if self.postgres:
             sql = sql.replace("?", "%s")
         with self._lock:
-            cur = self._conn.cursor()
             try:
-                cur.execute(sql, args)
-                return cur.fetchall() if cur.description else []
-            finally:
-                cur.close()
+                return self._run(sql, args)
+            except Exception as e:
+                # Neon boşta kalınca hesaplamayı uyutur, açık bağlantı düşer: bir kez yeniden bağlan ve tekrarla.
+                # Bağlantı açıksa hata gerçek bir SQL hatasıdır, tekrarlanmaz.
+                if not self.postgres or not self._conn.closed:
+                    raise
+                print(f"[store] Postgres bağlantısı düşmüş ({type(e).__name__}), yeniden bağlanılıyor")
+                self._conn = self._pg_connect()
+                return self._run(sql, args)
+
+    def _pg_connect(self):
+        import psycopg  # yalnız Postgres adresinde gerekir (requirements.txt)
+        return psycopg.connect(self._url, autocommit=True)
+
+    def _run(self, sql: str, args: tuple) -> list:
+        cur = self._conn.cursor()
+        try:
+            cur.execute(sql, args)
+            return cur.fetchall() if cur.description else []
+        finally:
+            cur.close()
 
     def close(self):
         self._conn.close()

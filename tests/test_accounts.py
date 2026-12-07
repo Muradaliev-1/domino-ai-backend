@@ -149,7 +149,70 @@ def test_HS4_postgres_if_configured():
         s.add_friend(a["id"], b["friend_code"])
         s.add_friend(a["id"], b["friend_code"])
         assert [f["id"] for f in s.friends(b["id"])] == [a["id"]]
+        # Neon uyuyunca bağlantı düşer: kapalı bağlantıda bir kez yeniden bağlanır
+        s._conn.close()
+        assert s.user_by_secret(sa)["id"] == a["id"]
+        # gerçek SQL hatası yeniden bağlanmayla gizlenmez
+        try:
+            s._exec("SELECT * FROM yok_tablo")
+        except Exception as e:
+            assert type(e).__name__ == "UndefinedTable", type(e).__name__
+        else:
+            raise AssertionError("SQL hatası yutuldu")
     finally:
         s.delete_user(a["id"])
         s.delete_user(b["id"])
         s.close()
+
+
+def test_HS5_reconnect_when_connection_dropped():
+    """T-HS5 Postgres yolu sahte bağlantıyla (Neon adresi gerekmez): düşmüş bağlantıda bir kez yeniden bağlanır;
+    açık bağlantıdaki SQL hatası yeniden bağlanmayla gizlenmez."""
+
+    class Wrap:                                   # %s yer tutuculu sürücüyü SQLite üstünde taklit eder
+        def __init__(self):
+            self.c = sqlite3.connect(":memory:", isolation_level=None)
+            self.closed = False
+
+        def cursor(self):
+            cur = self.c.cursor()
+            ex = cur.execute
+
+            class C:
+                description = None
+
+                def execute(_, sql, args=()):
+                    ex(sql.replace("%s", "?"), args)
+                    C.description = cur.description
+
+                def fetchall(_):
+                    return cur.fetchall()
+
+                def close(_):
+                    cur.close()
+            return C()
+
+    class Dead:
+        closed = True
+
+        def cursor(self):
+            raise ConnectionError("bağlantı düştü")
+
+    s = _mem()
+    s.postgres = True
+    made = []
+    s._pg_connect = lambda: made.append(Wrap()) or made[-1]
+    s._conn = Dead()
+    s._exec(store_mod.SCHEMA[0])                  # yeniden bağlanıp tabloyu kurar
+    assert len(made) == 1
+    for q in store_mod.SCHEMA[1:]:
+        s._exec(q)
+    u, sec = s.create_guest("Ali")
+    assert s.user_by_secret(sec)["id"] == u["id"] and len(made) == 1
+    try:
+        s._exec("SELECT * FROM yok_tablo")
+    except sqlite3.OperationalError:
+        pass
+    else:
+        raise AssertionError("SQL hatası yutuldu")
+    assert len(made) == 1                          # açık bağlantıda yeniden bağlanma yok

@@ -217,6 +217,8 @@ MUTANTS = [
     ('Ü3: silme tek yönlü', 'store.py', '"DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)"', '"DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (0 = 1 AND ? = ?)"'),
     ('Ü3: anahtarsız istek reddedilmiyor', 'accounts.py', '    if not u:\n        raise HTTPException(401', '    if False:\n        raise HTTPException(401'),
     ('Ü3: başkasına iç kimlik gidiyor', 'accounts.py', '    return {"name": u["name"], "friend_code": u["friend_code"]}', '    return dict(u)'),
+    ('Ü3: düşen Postgres bağlantısına yeniden bağlanılmıyor', 'store.py', '                self._conn = self._pg_connect()\n                return self._run(sql, args)', '                raise'),
+    ('Ü3: her hatada yeniden bağlanılıyor (SQL hatası gizleniyor)', 'store.py', '                if not self.postgres or not self._conn.closed:', '                if not self.postgres:'),
     ('Ü3: hesap silme uç noktası silmiyor', 'accounts.py', '    store().delete_user(_me(authorization)["id"])', '    _me(authorization)'),
 ]
 
