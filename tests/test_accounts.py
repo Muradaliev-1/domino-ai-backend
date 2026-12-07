@@ -8,6 +8,13 @@ T-HS2 Arkadaşlar: kodla ekleme iki yönlü, tekrar ekleme çift kayıt yapmaz, 
 T-HS3 HTTP: /api/guest, /api/me (anahtarsız/yanlış anahtar 401), ad değiştirme, arkadaş ekle/listele/sil;
       yanıtlarda iç kimlik ve anahtar özeti yok.
 T-HS4 DATABASE_URL Postgres ise canlı veritabanında aynı akış (adres yoksa atlanır).
+T-HS5 düşen Postgres bağlantısına bir kez yeniden bağlanma (sahte bağlantı).
+T-HS6 yanlış arkadaş kodu sınırı (A-19): 10 yanlıştan sonra 429, doğru kod da reddedilir; süre geçince açılır;
+      başka hesap etkilenmez.
+T-HS7 çevrimiçi durum ve masaya çağırma (A-19, presence.py): /api/live anahtarsız reddedilir; hello'da çevrimiçi
+      arkadaşlar; arkadaş gelince/gidince presence; arkadaş listesinde online; çağrı yalnız masada oturan, özel,
+      başlamamış masadan, yalnız çevrimiçi arkadaşa; aynı kişiye 15 sn'de bir; çağrılan masa koduyla katılır;
+      arkadaş olmayana ve oyun başlamış masadan çağrı yok.
 """
 
 import os
@@ -125,7 +132,7 @@ def test_HS3_http():
         r = c.post("/api/friends", headers=ha, json={"code": b["user"]["friend_code"]})
         assert r.status_code == 200 and r.json()["friend"] == b["user"], r.text
         fl = c.get("/api/friends", headers=hb).json()["friends"]
-        assert fl == [{"name": "Ali B", "friend_code": j["user"]["friend_code"]}], fl
+        assert fl == [{"name": "Ali B", "friend_code": j["user"]["friend_code"], "online": False}], fl
         for body in (r.text, c.get("/api/friends", headers=hb).text, c.get("/api/me", headers=ha).text):
             assert '"id"' not in body and secret_hash(sa) not in body and sa not in body
         assert c.post("/api/friends", json={"code": b["user"]["friend_code"]}).status_code == 401
@@ -216,3 +223,127 @@ def test_HS5_reconnect_when_connection_dropped():
     else:
         raise AssertionError("SQL hatası yutuldu")
     assert len(made) == 1                          # açık bağlantıda yeniden bağlanma yok
+
+
+def test_HS6_bad_code_limit():
+    import accounts
+    c, accounts = _client()
+    old = (accounts.BAD_CODE_MAX, accounts.BAD_CODE_WINDOW)
+    accounts._bad_codes.clear()
+    try:
+        accounts.BAD_CODE_MAX = 3
+        a = c.post("/api/guest", json={"name": "Ali"}).json()
+        b = c.post("/api/guest", json={"name": "Banu"}).json()
+        d = c.post("/api/guest", json={"name": "Dilan"}).json()
+        ha = {"Authorization": f"Bearer {a['secret']}"}
+        hd = {"Authorization": f"Bearer {d['secret']}"}
+        for _ in range(3):
+            assert c.post("/api/friends", headers=ha, json={"code": "ZZZZZZ"}).status_code == 404
+        r = c.post("/api/friends", headers=ha, json={"code": b["user"]["friend_code"]})
+        assert r.status_code == 429 and r.json()["detail"] == "too_many", r.text
+        # kendi kodu ya da doğru kod yanlış sayılmaz; başka hesap etkilenmez
+        for _ in range(3):
+            assert c.post("/api/friends", headers=hd, json={"code": d["user"]["friend_code"]}).status_code == 400
+        assert c.post("/api/friends", headers=hd, json={"code": b["user"]["friend_code"]}).status_code == 200
+        accounts.BAD_CODE_WINDOW = 0.0                      # süre geçti
+        assert c.post("/api/friends", headers=ha, json={"code": b["user"]["friend_code"]}).status_code == 200
+    finally:
+        accounts.BAD_CODE_MAX, accounts.BAD_CODE_WINDOW = old
+        accounts._bad_codes.clear()
+        accounts.use_store(None)
+
+
+def test_HS7_presence_and_invite():
+    import json as _json
+    import presence
+    import roomhub
+    c, accounts = _client()
+    presence.online.clear()
+    presence._last_invite.clear()
+    c.__enter__()                       # tek olay döngüsü: canlı bağlantılar arası mesaj aynı döngüde
+    try:
+        mk = lambda n: c.post("/api/guest", json={"name": n}).json()
+        a, b, x = mk("Ali"), mk("Banu"), mk("Yabancı")
+        ha = {"Authorization": f"Bearer {a['secret']}"}
+        hb = {"Authorization": f"Bearer {b['secret']}"}
+        hx = {"Authorization": f"Bearer {x['secret']}"}
+        ca, cb = a["user"]["friend_code"], b["user"]["friend_code"]
+        assert c.post("/api/friends", headers=ha, json={"code": cb}).status_code == 200
+
+        def recv(ws, timeout=5.0):
+            # zaman sınırlı: beklenen mesaj gelmezse test takılmaz, düşer (mutantlar)
+            import anyio
+
+            async def r():
+                with anyio.fail_after(timeout):
+                    return await ws._send_rx.receive()
+            m = ws.portal.call(r)
+            ws._raise_on_close(m)
+            return _json.loads(m["text"])
+
+        # anahtarsız / yanlış anahtar reddedilir
+        with c.websocket_connect("/api/live") as w:
+            w.send_text(_json.dumps({"type": "auth", "secret": "yok"}))
+            assert recv(w) == {"type": "error", "reason": "auth_required"}
+        assert presence.online == {}
+
+        with c.websocket_connect("/api/live") as wa:
+            wa.send_text(_json.dumps({"type": "auth", "secret": a["secret"]}))
+            assert recv(wa) == {"type": "hello", "online": []}
+            # A masa kurar (özel, 4 kişilik), koltuk jetonu çağrı için
+            with c.websocket_connect("/ws/Ali?create=4") as ta:
+                joined = recv(ta)
+                assert joined["type"] == "joined" and joined["private"], joined
+                tok, table = joined["token"], joined["code"]
+                recv(ta)                                    # lobby
+                # B çevrimdışı: çağrı gitmez
+                r = c.post("/api/invite", headers=ha, json={"code": cb, "table_token": tok})
+                assert r.status_code == 400 and r.json()["detail"] == "friend_offline", r.text
+                with c.websocket_connect("/api/live") as wb:
+                    wb.send_text(_json.dumps({"type": "auth", "secret": b["secret"]}))
+                    assert recv(wb) == {"type": "hello", "online": [ca]}
+                    assert recv(wa) == {"type": "presence", "code": cb, "online": True}
+                    fl = c.get("/api/friends", headers=ha).json()["friends"]
+                    assert fl == [{"name": "Banu", "friend_code": cb, "online": True}], fl
+                    wb.send_text(_json.dumps({"type": "ping"}))
+                    assert recv(wb) == {"type": "pong"}
+                    # yanlış jeton, arkadaş olmayan, yabancının çağrısı
+                    r = c.post("/api/invite", headers=ha, json={"code": cb, "table_token": "yok"})
+                    assert r.status_code == 400 and r.json()["detail"] == "no_table", r.text
+                    r = c.post("/api/invite", headers=ha, json={"code": x["user"]["friend_code"], "table_token": tok})
+                    assert r.status_code == 404, r.text
+                    r = c.post("/api/invite", headers=hx, json={"code": cb, "table_token": tok})
+                    assert r.status_code == 404, r.text
+                    assert c.post("/api/invite", json={"code": cb, "table_token": tok}).status_code == 401
+                    # çağrı
+                    r = c.post("/api/invite", headers=ha, json={"code": cb, "table_token": tok})
+                    assert r.status_code == 200 and r.json() == {"sent": True}, r.text
+                    assert recv(wb) == {"type": "invite", "from": "Ali", "from_code": ca, "table": table}
+                    r = c.post("/api/invite", headers=ha, json={"code": cb, "table_token": tok})
+                    assert r.status_code == 429 and r.json()["detail"] == "too_soon", r.text
+                    presence._last_invite.clear()
+                    # B masa koduyla katılır
+                    with c.websocket_connect(f"/ws/Banu?code={table}") as tb:
+                        assert recv(tb)["type"] == "joined"
+                        # oyun başlayınca çağrı yok
+                        room = roomhub.rooms[table]
+                        room.game_started = True
+                        r = c.post("/api/invite", headers=ha, json={"code": cb, "table_token": tok})
+                        assert r.status_code == 400 and r.json()["detail"] == "no_table", r.text
+                        room.game_started = False
+                        tb.send_text(_json.dumps({"type": "leave"}))
+                # B gitti: A'ya bildirilir
+                msg = recv(wa)
+                while msg.get("type") != "presence":
+                    msg = recv(wa)
+                assert msg == {"type": "presence", "code": cb, "online": False}, msg
+                assert c.get("/api/friends", headers=ha).json()["friends"][0]["online"] is False
+                ta.send_text(_json.dumps({"type": "leave"}))
+        assert presence.online == {}
+    finally:
+        c.__exit__(None, None, None)
+        presence.online.clear()
+        presence._last_invite.clear()
+        roomhub.rooms.clear()
+        roomhub.waiting_rooms.clear()
+        accounts.use_store(None)

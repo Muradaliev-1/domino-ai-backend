@@ -23,7 +23,7 @@ def main():
     passed = failed = skipped = 0
     t0 = time.time()
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
-    mods = {"demo": DEMO, "engine": ENGINE, "nplayer": NPLAYER, "telefon": TELEFON}.get(only, DEMO + ENGINE)
+    mods = {"demo": DEMO, "accounts": ["test_accounts"], "engine": ENGINE, "nplayer": NPLAYER, "telefon": TELEFON}.get(only, DEMO + ENGINE)
     for modname in mods:
         passed, failed, skipped = run_module(importlib.import_module(modname), passed, failed, skipped)
     print(f"\n{passed} geçti, {failed} kaldı" + (f", {skipped} atlandı" if skipped else "") + f", {time.time() - t0:.1f}s")

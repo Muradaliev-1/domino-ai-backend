@@ -8,12 +8,16 @@ Başkasına yalnız ad ve arkadaş kodu gösterilir; iç kimlik (id) ve anahtar 
     GET    /api/me                           -> {"user"}
     PATCH  /api/me                 {"name"}  -> {"user"}
     DELETE /api/me                           -> {}                  hesabı ve arkadaşlıkları sil
-    GET    /api/friends                      -> {"friends": [...]}
-    POST   /api/friends            {"code"}  -> {"friend"}          kodla ekle (iki yönlü)
+    GET    /api/friends                      -> {"friends": [{"name", "friend_code", "online"}]}
+    POST   /api/friends            {"code"}  -> {"friend"}          kodla ekle (iki yönlü, A-19); yanlış kod sınırı 429
     DELETE /api/friends/{code}               -> {}
+
+Çevrimiçi durum ve masaya çağırma: presence.py.
 """
 
-from typing import Optional
+import threading
+import time
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Body, Header, HTTPException
 
@@ -21,6 +25,25 @@ from store import Store, StoreError
 
 router = APIRouter(prefix="/api")
 _store: Optional[Store] = None
+
+# Kod tahminine karşı (A-19): bir hesap BAD_CODE_WINDOW sn içinde en çok BAD_CODE_MAX yanlış arkadaş kodu girebilir
+BAD_CODE_MAX = 10
+BAD_CODE_WINDOW = 600.0
+_bad_codes: Dict[str, List[float]] = {}
+_bad_lock = threading.Lock()
+
+
+def _too_many_bad(uid: str, add: bool = False) -> bool:
+    now = time.monotonic()
+    with _bad_lock:
+        lst = [t for t in _bad_codes.get(uid, []) if now - t < BAD_CODE_WINDOW]
+        if add:
+            lst.append(now)
+        if lst:
+            _bad_codes[uid] = lst
+        else:
+            _bad_codes.pop(uid, None)
+        return len(lst) >= BAD_CODE_MAX
 
 
 def use_store(s: Optional[Store]) -> None:
@@ -84,15 +107,21 @@ def delete_me(authorization: Optional[str] = Header(None)):
 
 @router.get("/friends")
 def list_friends(authorization: Optional[str] = Header(None)):
-    return {"friends": [public(f) for f in store().friends(_me(authorization)["id"])]}
+    import presence  # döngüsel içe aktarma olmasın (presence accounts'u kullanır)
+    return {"friends": [{**public(f), "online": presence.is_online(f["id"])}
+                        for f in store().friends(_me(authorization)["id"])]}
 
 
 @router.post("/friends")
 def add_friend(body: dict = Body(...), authorization: Optional[str] = Header(None)):
     u = _me(authorization)
+    if _too_many_bad(u["id"]):
+        raise HTTPException(429, "too_many")
     try:
         return {"friend": public(store().add_friend(u["id"], body.get("code")))}
     except StoreError as e:
+        if e.code == "friend_not_found":
+            _too_many_bad(u["id"], add=True)
         raise _bad(e)
 
 

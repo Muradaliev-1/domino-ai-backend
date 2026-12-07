@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, PlainTextResponse
 
 import accounts
+import presence
 import domino_session
 import roomhub
 from domino_session import DominoRoom, same_player  # noqa: F401  (testler main.same_player kullanır)
@@ -51,6 +52,7 @@ app.add_middleware(
 
 # Ü3 hesap ve arkadaşlar (uygulama geneli, kalıcı kayıt: store.py)
 app.include_router(accounts.router)
+app.include_router(presence.router)              # çevrimiçi durum, masaya çağırma (A-19)
 
 
 @app.get("/")

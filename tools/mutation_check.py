@@ -220,6 +220,19 @@ MUTANTS = [
     ('Ü3: düşen Postgres bağlantısına yeniden bağlanılmıyor', 'store.py', '                self._conn = self._pg_connect()\n                return self._run(sql, args)', '                raise'),
     ('Ü3: her hatada yeniden bağlanılıyor (SQL hatası gizleniyor)', 'store.py', '                if not self.postgres or not self._conn.closed:', '                if not self.postgres:'),
     ('Ü3: hesap silme uç noktası silmiyor', 'accounts.py', '    store().delete_user(_me(authorization)["id"])', '    _me(authorization)'),
+    # Ü3 çevrimiçi durum ve masaya çağırma (presence.py, A-19); yalnız hesap testleriyle (hızlı)
+    ('A-19: yanlış kod sınırı yok', 'accounts.py', '    if _too_many_bad(u["id"]):', '    if False:', 'accounts'),
+    ('A-19: doğru/kendi kodu da yanlış sayılıyor', 'accounts.py', '        if e.code == "friend_not_found":', '        if True:', 'accounts'),
+    ('A-19: arkadaş listesinde çevrimiçi hep kapalı', 'accounts.py', '"online": presence.is_online(f["id"])', '"online": False', 'accounts'),
+    ('A-19: canlı bağlantı anahtarsız kabul', 'presence.py', '    if not user:', '    if False:', 'accounts'),
+    ('A-19: hello çevrimdışı arkadaşları da veriyor', 'presence.py', '[f["friend_code"] for f in friends if is_online(f["id"])]', '[f["friend_code"] for f in friends]', 'accounts'),
+    ('A-19: gelince arkadaşlara bildirilmiyor', 'presence.py', '        if first_sock:', '        if False:', 'accounts'),
+    ('A-19: gidince arkadaşlara bildirilmiyor', 'presence.py', '            asyncio.create_task(_announce_quiet(user, False))', '            pass', 'accounts'),
+    ('A-19: arkadaş olmayana çağrı', 'presence.py', '    if not friend or friend["id"] not in', '    if not friend or "" in', 'accounts'),
+    ('A-19: başlamış masadan çağrı', 'presence.py', '    if not room.private or room.game_started or not room.open_seats():', '    if not room.private or not room.open_seats():', 'accounts'),
+    ('A-19: çevrimdışına çağrı', 'presence.py', '    if not is_online(friend["id"]):', '    if False:', 'accounts'),
+    ('A-19: çağrı sıklık sınırı yok', 'presence.py', '    if now - _last_invite.get(key, -INVITE_GAP) < INVITE_GAP:', '    if False:', 'accounts'),
+    ('A-19: çağrı yanlış masa kodu taşıyor', 'presence.py', '"table": room_id}', '"table": room_id[::-1]}', 'accounts'),
 ]
 
 
@@ -232,24 +245,27 @@ def run_tests(root, only=None):
 
 
 def copy_tree(dst):
-    for name in ("game.py", "main.py", "roomhub.py", "domino_session.py", "telefon_game.py", "store.py", "accounts.py", "DOMINO_VERSION"):
+    for name in ("game.py", "main.py", "roomhub.py", "domino_session.py", "telefon_game.py", "store.py", "accounts.py", "presence.py", "DOMINO_VERSION"):
         shutil.copy2(os.path.join(HERE, name), dst)
     for d in ("domino", "tests", "tools", "models"):
         shutil.copytree(os.path.join(HERE, d), os.path.join(dst, d), ignore=shutil.ignore_patterns("__pycache__"))
 
 
 def main():
+    # --match METİN: yalnız adı bu metni içeren mutantlar; temel koşu o zaman yalnız uygulama testleri (hızlı kontrol)
+    match = sys.argv[sys.argv.index("--match") + 1] if "--match" in sys.argv else None
+    mutants = [m for m in MUTANTS if match is None or match in m[0]]
     with tempfile.TemporaryDirectory() as tmp:
         base = os.path.join(tmp, "base")
         os.makedirs(base)
         copy_tree(base)
-        ok, out = run_tests(base)
+        ok, out = run_tests(base, "demo" if match else None)
         if not ok:
             print("TEMEL KOŞU BAŞARISIZ (mutasyonsuz):\n" + out[-3000:])
             return 2
         print("temel koşu geçti")
         caught = 0
-        for i, (name, rel, old, new, *group) in enumerate(MUTANTS):
+        for i, (name, rel, old, new, *group) in enumerate(mutants):
             d = os.path.join(tmp, f"m{i}")
             os.makedirs(d)
             copy_tree(d)
@@ -267,8 +283,8 @@ def main():
             else:
                 caught += 1
                 print(f"  yakalandı  {name}  ({', '.join(failed)})")
-        print(f"\n{caught}/{len(MUTANTS)} mutant yakalandı")
-        return 0 if caught == len(MUTANTS) else 1
+        print(f"\n{caught}/{len(mutants)} mutant yakalandı")
+        return 0 if caught == len(mutants) else 1
 
 
 if __name__ == "__main__":
